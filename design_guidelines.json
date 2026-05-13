@@ -1,0 +1,117 @@
+{
+  "project_name": "S & U MEK Engineers ERP",
+  "theme": "light",
+  "archetype": "Archetype 4 (Swiss & High-Contrast)",
+  "vibe": "Industrial Precision, Linear/Notion-style, Technical, Dense but clean",
+  "typography": {
+    "font_family_primary": "IBM Plex Sans",
+    "font_family_secondary": "IBM Plex Sans",
+    "headings": {
+      "h1": "text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900",
+      "h2": "text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900",
+      "h3": "text-xl sm:text-2xl font-medium tracking-tight text-slate-900",
+      "h4": "text-lg sm:text-xl font-medium tracking-tight text-slate-900"
+    },
+    "body": "text-sm text-slate-700 leading-relaxed",
+    "labels": "text-xs font-semibold uppercase tracking-[0.05em] text-slate-500",
+    "anti_patterns_enforced": [
+      "No Inter, Roboto, or generic UI sans-serifs.",
+      "No center-aligned dense data.",
+      "No huge font sizes for standard UI."
+    ]
+  },
+  "colors": {
+    "background": {
+      "main": "bg-[#F9FAFB]",
+      "surface": "bg-white",
+      "sidebar": "bg-[#F3F4F6]"
+    },
+    "text": {
+      "primary": "text-[#111827]",
+      "secondary": "text-[#4B5563]",
+      "muted": "text-[#6B7280]",
+      "inverse": "text-white"
+    },
+    "borders": {
+      "default": "border-[#E5E7EB]",
+      "focus": "border-[#2563EB]"
+    },
+    "accents": {
+      "primary": "bg-[#2563EB] hover:bg-[#1D4ED8]",
+      "success": "bg-[#059669] text-white",
+      "warning": "bg-[#D97706] text-white",
+      "danger": "bg-[#DC2626] text-white",
+      "info": "bg-[#0284C7] text-white"
+    },
+    "status_dots": {
+      "pending": "bg-amber-400",
+      "active": "bg-blue-500",
+      "delayed": "bg-red-500",
+      "completed": "bg-emerald-500"
+    },
+    "forbidden_colors": [
+      "#9D4CDD",
+      "#1B93A4",
+      "#7351B7",
+      "Purple-blue gradients"
+    ]
+  },
+  "layout": {
+    "structure": "Sidebar (240px fixed left) + Topbar (64px fixed top) + Main Content area.",
+    "spacing_scale": "Tailwind default scale, utilizing p-4 and p-6 for standard containers, dense p-2 for table cells.",
+    "borders_and_radii": "Use 1px solid borders (border-slate-200) extensively to divide sections. Radii must be small (rounded or rounded-md). No pill shapes.",
+    "shadows": "Avoid heavy shadows. Rely on 1px borders. Use shadow-sm for dropdowns/modals only.",
+    "grids": {
+      "dashboard_kpis": "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4",
+      "forms": "grid grid-cols-1 md:grid-cols-2 gap-6"
+    }
+  },
+  "components": {
+    "buttons": "Flat, rounded-md, px-4 py-2 text-sm font-medium. Primary: blue, Secondary: white with gray border.",
+    "cards": "bg-white border border-slate-200 rounded-md shadow-none. Padding p-4 or p-6.",
+    "tables": "Dense. text-sm. border-collapse. th: bg-slate-50 border-y border-slate-200 py-2 px-3 text-left font-medium text-slate-500. td: border-b border-slate-200 py-2.5 px-3.",
+    "kanban": "Columns: bg-slate-50 p-2 rounded-md. Cards: bg-white border border-slate-200 p-3 rounded-md shadow-sm hover:border-blue-400 cursor-pointer transition-colors.",
+    "tabs": "Linear style. border-b border-slate-200. Tab items: -mb-px text-sm font-medium px-1 py-3 text-slate-500 hover:text-slate-700 border-b-2 border-transparent data-[state=active]:border-blue-600 data-[state=active]:text-blue-600.",
+    "inputs": "Shadcn based. rounded-md border-slate-300 focus:ring-1 focus:ring-blue-500 text-sm.",
+    "kpi_tiles": "bg-white border border-slate-200 p-4 rounded-md flex flex-col gap-1. Value: text-2xl font-semibold. Label: text-xs font-medium text-slate-500 uppercase."
+  },
+  "icons": {
+    "library": "lucide-react",
+    "stroke_width": 1.5,
+    "size": "w-4 h-4 (inline), w-5 h-5 (sidebar)"
+  },
+  "media": {
+    "login_background": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/4ed79f0e-0d99-444d-a243-e97fdfa7e9a6/images/bad4e37b183a760274c01e9a47ddc92a9a0c783204212bf31a2c2a8f2bfa984a.png",
+      "description": "Minimalist industrial aerospace precision engineering abstract background, suitable for the login screen."
+    },
+    "empty_state_illustration": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/4ed79f0e-0d99-444d-a243-e97fdfa7e9a6/images/32e147d3483efe2ca1108ad2d324154b13c2ed82cac660068d6e31cd367f3361.png",
+      "description": "Clean 3D icon of an empty clipboard and gear, for empty table states or unselected kanban views."
+    }
+  },
+  "interactions_and_motion": {
+    "hover": "Subtle background color shifts (e.g., hover:bg-slate-50) and border color changes.",
+    "active": "Scale down slightly (active:scale-[0.98]) for buttons.",
+    "transitions": "transition-all duration-150 ease-in-out."
+  },
+  "testing": {
+    "data_testid_rule": "ALL interactive and key informational elements MUST include a data-testid attribute. Format: kebab-case, role-based.",
+    "examples": [
+      "data-testid='sidebar-nav-rfq'",
+      "data-testid='kpi-tile-delayed-jobs'",
+      "data-testid='kanban-card-1234'",
+      "data-testid='create-rfq-button'"
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Ensure the application follows a dense, Linear/Notion-like aesthetic: 1px borders, subtle colors, highly functional.",
+    "Implement the 16-stage workflow via the sidebar navigation.",
+    "Use 'IBM Plex Sans' for all typography to achieve the industrial/aerospace documentation feel.",
+    "Do NOT use heavy shadows, rounded-xl/2xl, or bright gradients.",
+    "The dashboard should use the KPI tiles grid defined in layouts.",
+    "Build the Kanban boards and Tables with the specified border and background colors for a clean structural look.",
+    "Integrate the provided images for the login background and empty states.",
+    "Mandatory: Add data-testid to every clickable element and form input."
+  ]
+}
