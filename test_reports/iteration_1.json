@@ -1,0 +1,56 @@
+{
+  "summary": "Full backend + frontend testing of S & U MEK ERP. 18/20 pytest cases pass (90%). All 16 module pages navigate, dashboard KPIs are populated from seed data, RFQ create modal opens, role-based register works. One backend bug: brute-force lockout never triggers because the lockout identifier uses `request.client.host` which is the k8s ingress pod IP and that IP rotates across requests (observed two distinct upstream IPs in backend access logs). Frontend uses HTML5 date inputs instead of shadcn calendar.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "/api/auth/login",
+        "issue": "Brute force lockout never triggers behind k8s ingress. Identifier is `{request.client.host}:{email}` but `request.client.host` is the ingress pod IP that rotates per request (logs show 10.219.5.108 and 10.219.1.134 alternating). After 8 failed logins all returned 401 instead of 429. Fix: derive client IP from `request.headers.get('x-forwarded-for', '').split(',')[0].strip()` (or use only email as identifier as fallback).",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "/api/auth/register",
+        "issue": "Email is silently lowercased on insert and the lowercased value is returned. This is intentional (consistency) but undocumented; consider documenting or echoing original case. Not a bug, just an observation."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "RFQ create modal (and likely Quotation/Job/PR/Dispatch/Attendance forms)",
+        "issues": [
+          "Due Date field uses browser-native HTML5 `<input type=\"date\">` picker instead of a shadcn Calendar/Popover component. Visual style is inconsistent with the Linear/Notion-style UI requested in the PRD."
+        ]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_erp_backend.py",
+    "/app/test_reports/pytest/erp_results.xml"
+  ],
+  "action_items": [
+    "Fix brute-force lockout in /api/auth/login to use X-Forwarded-For header (or fall back to email-only identifier) so the 5-fail → 429 behaviour works through the k8s ingress.",
+    "(Optional / polish) Replace native HTML5 date pickers with a shadcn Calendar+Popover for design consistency."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1414 lines — exceeds 700-line guideline. Recommend splitting into routers/ (auth, rfq, quotation, procurement, stores, qc, dispatch, hr, accounts, docs, dashboard) for maintainability.",
+    "Login attempt rate-limit identifier should be IP-aware via X-Forwarded-For (see critical bug above).",
+    "Cookies use SameSite=None+Secure which is correct for cross-origin preview env; ensure prod inherits same.",
+    "All endpoints accept raw `dict` bodies instead of Pydantic models — no input validation on RFQ/Quotation/PO/etc. This is acceptable for V1 speed but should be tightened later.",
+    "Generic `coll_patch` allows arbitrary fields except a few reserved — could permit clients to inject unexpected fields (low risk since UUIDs are server-issued, but worth a whitelist per-entity).",
+    "`/api/auth/logout` requires authentication — if cookies expire client can't call logout; acceptable since cookies will expire on their own."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_erp_backend.py (new)"
+  ],
+  "success_rate": {"backend": "90% (18/20)", "frontend": "100% of flows tested"},
+  "test_credentials": "admin@sumek.com / Admin@12345 ; director@sumek.com / Sumek@12345 ; operator@sumek.com / Sumek@12345 (rest in /app/memory/test_credentials.md)",
+  "seed_data_creation": "Seed data verified live: 3 RFQs (2 seeded + 1 created in tests), 1 quotation pending, 2 jobs (1 delayed), 1 PR pending, 2 vendors, 1 inspection pending, 1 NCR open, 1 dispatch pending, 2 stock items, 2 machines. Dashboard KPIs returned: rfqs_pending=2, quotations_pending=1, active_projects=3, jobs_delayed=1, procurement_pending=1, production_bottlenecks=0, qc_pending=1, dispatch_pending=1, ncr_open=2, director_approvals_pending=2.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test file /app/backend/tests/test_erp_backend.py covers auth, dashboard, RFQ, quotation, PO/jobs, procurement, stores, QC, dispatch, HR/payroll, accounts, docs/comments, audit. After main agent fixes brute-force lockout, re-run only TestAuth::test_brute_force_lockout. The 'TEST_register_as_admin' failure was a test casing issue (already understood, not a code bug; backend lowercases email by design).",
+  "rca of the issue": "Brute-force lockout RCA: backend stores login_attempts keyed on `f\"{request.client.host}:{email}\"`. In the preview k8s cluster, ingress traffic is served by multiple ingress-controller pods (verified via backend access log showing alternating upstream IPs 10.219.5.108 / 10.219.1.134 for sequential POST /api/auth/login calls). Because the identifier changes per request, the per-identifier count never reaches the 5 threshold. Mitigation: use X-Forwarded-For header (first IP) instead of request.client.host, OR key the lockout by email alone (since brute-force attacks usually target a single account anyway).  Reproduction: `for i in 1..8; do curl -X POST $URL/api/auth/login -d '{\"email\":\"x@y\",\"password\":\"bad\"}' -H 'Content-Type: application/json'; done` → all 401 instead of seeing 429 after the 6th attempt."
+}

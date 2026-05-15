@@ -1,54 +1,57 @@
-import { useEffect } from "react";
-import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
+import React from "react";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { Toaster } from "sonner";
+import { AuthProvider } from "./context/AuthContext";
+import ProtectedRoute from "./components/ProtectedRoute";
+import Layout from "./components/Layout";
+import Login from "./pages/Login";
+import Dashboard from "./pages/Dashboard";
+import RFQs from "./pages/RFQs";
+import { Quotations, POs, Jobs, VendorPOs } from "./pages/CommonPages";
+import Procurement from "./pages/Procurement";
+import Stores from "./pages/Stores";
+import QC from "./pages/QC";
+import Dispatch from "./pages/Dispatch";
+import HR from "./pages/HR";
+import { Production, Machines, Accounts, Documents, Feedback } from "./pages/SimplePages";
+import { Admin, Audit } from "./pages/AdminPages";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
-
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
-
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
+function Shell({ children }) {
   return (
-    <div>
-      <header className="App-header">
-        <a
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
-
-function App() {
-  return (
-    <div className="App">
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </div>
+    <ProtectedRoute>
+      <Layout>{children}</Layout>
+    </ProtectedRoute>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Toaster position="top-right" />
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/" element={<Shell><Dashboard /></Shell>} />
+          <Route path="/rfqs" element={<Shell><RFQs /></Shell>} />
+          <Route path="/quotations" element={<Shell><Quotations /></Shell>} />
+          <Route path="/pos" element={<Shell><POs /></Shell>} />
+          <Route path="/jobs" element={<Shell><Jobs /></Shell>} />
+          <Route path="/procurement" element={<Shell><Procurement /></Shell>} />
+          <Route path="/procurement/vendor-pos" element={<Shell><VendorPOs /></Shell>} />
+          <Route path="/stores" element={<Shell><Stores /></Shell>} />
+          <Route path="/production" element={<Shell><Production /></Shell>} />
+          <Route path="/qc" element={<Shell><QC /></Shell>} />
+          <Route path="/dispatch" element={<Shell><Dispatch /></Shell>} />
+          <Route path="/machines" element={<Shell><Machines /></Shell>} />
+          <Route path="/hr" element={<Shell><HR /></Shell>} />
+          <Route path="/accounts" element={<Shell><Accounts /></Shell>} />
+          <Route path="/documents" element={<Shell><Documents /></Shell>} />
+          <Route path="/feedback" element={<Shell><Feedback /></Shell>} />
+          <Route path="/admin" element={<Shell><Admin /></Shell>} />
+          <Route path="/audit" element={<Shell><Audit /></Shell>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}
