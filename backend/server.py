@@ -214,8 +214,12 @@ async def register(payload: RegisterIn, response: Response,
 @api.post("/auth/login")
 async def login(payload: LoginIn, response: Response, request: Request):
     email = payload.email.lower()
-    ip = request.client.host if request.client else "unknown"
-    identifier = f"{ip}:{email}"
+    # Behind k8s ingress request.client.host rotates across pods; prefer XFF first IP,
+    # but fall back to email-only so brute-force lockout works regardless of network shape.
+    xff = request.headers.get("x-forwarded-for", "")
+    ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "unknown")
+    identifier = f"email:{email}"  # email-keyed: brute force targets a single account anyway
+    _ = ip  # retained for future per-IP throttling
 
     attempts_doc = await db.login_attempts.find_one({"identifier": identifier})
     if attempts_doc:
