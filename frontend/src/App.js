@@ -1,9 +1,10 @@
 import React from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import ProtectedRoute from "./components/ProtectedRoute";
 import Layout from "./components/Layout";
+import VendorLayout from "./components/VendorLayout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import RFQs from "./pages/RFQs";
@@ -15,13 +16,34 @@ import Dispatch from "./pages/Dispatch";
 import HR from "./pages/HR";
 import { Production, Machines, Accounts, Documents, Feedback } from "./pages/SimplePages";
 import { Admin, Audit } from "./pages/AdminPages";
+import VendorPortal, { VendorProfile, VendorDocs } from "./pages/VendorPortal";
 
 function Shell({ children }) {
   return (
     <ProtectedRoute>
-      <Layout>{children}</Layout>
+      <RoleGate>{children}</RoleGate>
     </ProtectedRoute>
   );
+}
+
+function VendorShell({ children }) {
+  return (
+    <ProtectedRoute>
+      <VendorOnlyGate>{children}</VendorOnlyGate>
+    </ProtectedRoute>
+  );
+}
+
+function RoleGate({ children }) {
+  const { user } = useAuth();
+  if (user?.role === "vendor") return <Navigate to="/vendor" replace />;
+  return <Layout>{children}</Layout>;
+}
+
+function VendorOnlyGate({ children }) {
+  const { user } = useAuth();
+  if (user?.role !== "vendor") return <Navigate to="/" replace />;
+  return <VendorLayout>{children}</VendorLayout>;
 }
 
 export default function App() {
@@ -49,6 +71,9 @@ export default function App() {
           <Route path="/feedback" element={<Shell><Feedback /></Shell>} />
           <Route path="/admin" element={<Shell><Admin /></Shell>} />
           <Route path="/audit" element={<Shell><Audit /></Shell>} />
+          <Route path="/vendor" element={<VendorShell><VendorPortal /></VendorShell>} />
+          <Route path="/vendor/documents" element={<VendorShell><VendorDocs /></VendorShell>} />
+          <Route path="/vendor/profile" element={<VendorShell><VendorProfile /></VendorShell>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

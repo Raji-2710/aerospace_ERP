@@ -13,7 +13,8 @@ from typing import List, Optional, Dict, Any
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query, UploadFile, File
+from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
@@ -28,6 +29,8 @@ db = client[os.environ["DB_NAME"]]
 JWT_ALGORITHM = "HS256"
 JWT_SECRET = os.environ["JWT_SECRET"]
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", str(ROOT_DIR.parent / "uploads")))
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("sumek_erp")
@@ -41,7 +44,7 @@ api = APIRouter(prefix="/api")
 ROLES = [
     "director", "admin", "ppc_owner", "design_owner", "production_owner",
     "qc_owner", "stores_owner", "procurement_owner", "accounts_owner",
-    "hr_owner", "machine_operator", "inspector",
+    "hr_owner", "machine_operator", "inspector", "vendor",
 ]
 
 DEPARTMENTS = [
@@ -1200,6 +1203,161 @@ async def health():
 
 
 # ---------------------------------------------------------------------------
+# File upload (internal-server-friendly local storage)
+# ---------------------------------------------------------------------------
+@api.post("/files/upload")
+async def upload_file(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    file_id = new_id()
+    ext = Path(file.filename or "").suffix
+    safe_name = f"{file_id}{ext}"
+    dest = UPLOAD_DIR / safe_name
+    content = await file.read()
+    with open(dest, "wb") as f:
+        f.write(content)
+    doc = {
+        "id": file_id,
+        "original_name": file.filename,
+        "stored_name": safe_name,
+        "size": len(content),
+        "content_type": file.content_type,
+        "uploaded_by": user["id"],
+        "uploaded_by_name": user["name"],
+        "uploaded_at": now_iso(),
+    }
+    await db.files.insert_one(doc)
+    await audit_log(user["id"], "file.upload", "file", file_id, {"name": file.filename, "size": len(content)})
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+
+@api.get("/files/{file_id}")
+async def download_file(file_id: str, user: dict = Depends(get_current_user)):
+    meta = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not meta:
+        raise HTTPException(status_code=404, detail="File not found")
+    path = UPLOAD_DIR / meta["stored_name"]
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File missing on disk")
+    return FileResponse(path, filename=meta.get("original_name") or meta["stored_name"],
+                        media_type=meta.get("content_type") or "application/octet-stream")
+
+
+# ---------------------------------------------------------------------------
+# Vendor self-service portal
+# ---------------------------------------------------------------------------
+async def _require_vendor(user: dict) -> str:
+    """Return the vendor_id for the current user (must be a vendor)."""
+    if user.get("role") != "vendor" or not user.get("vendor_id"):
+        raise HTTPException(status_code=403, detail="Vendor account required")
+    return user["vendor_id"]
+
+
+@api.post("/vendors/{vendor_id}/create-login")
+async def create_vendor_login(vendor_id: str, body: dict,
+                              admin: dict = Depends(require_roles("admin", "director", "procurement_owner"))):
+    vendor = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    email = (body.get("email") or vendor.get("email") or "").lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Email required")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(status_code=400, detail="A user with this email already exists")
+    password = body.get("password") or "Vendor@12345"
+    user = {
+        "id": new_id(),
+        "email": email,
+        "password_hash": hash_password(password),
+        "name": body.get("name") or vendor.get("contact_person") or vendor.get("name") or email,
+        "role": "vendor",
+        "department": "External",
+        "vendor_id": vendor_id,
+        "active": True,
+        "created_at": now_iso(),
+    }
+    await db.users.insert_one(user)
+    await audit_log(admin["id"], "vendor.create_login", "user", user["id"], {"vendor_id": vendor_id})
+    return {"user": _strip_user(user), "initial_password": password}
+
+
+@api.get("/vendor-portal/pos")
+async def vendor_my_pos(user: dict = Depends(get_current_user)):
+    vendor_id = await _require_vendor(user)
+    return await coll_list("vendor_pos", {"vendor_id": vendor_id})
+
+
+@api.post("/vendor-portal/pos/{vpo_id}/acknowledge")
+async def vendor_ack_po(vpo_id: str, body: dict, user: dict = Depends(get_current_user)):
+    vendor_id = await _require_vendor(user)
+    vpo = await db.vendor_pos.find_one({"id": vpo_id, "vendor_id": vendor_id}, {"_id": 0})
+    if not vpo:
+        raise HTTPException(status_code=404, detail="PO not found")
+    await db.vendor_pos.update_one({"id": vpo_id}, {"$set": {
+        "vendor_ack": True,
+        "vendor_ack_at": now_iso(),
+        "vendor_ack_notes": body.get("notes", ""),
+        "updated_at": now_iso(),
+    }})
+    await add_approval("vendor_po", vpo_id, "acknowledged", user, body.get("notes", ""))
+    return await coll_get("vendor_pos", vpo_id)
+
+
+@api.post("/vendor-portal/pos/{vpo_id}/notify-dispatch")
+async def vendor_notify_dispatch(vpo_id: str, body: dict, user: dict = Depends(get_current_user)):
+    vendor_id = await _require_vendor(user)
+    vpo = await db.vendor_pos.find_one({"id": vpo_id, "vendor_id": vendor_id}, {"_id": 0})
+    if not vpo:
+        raise HTTPException(status_code=404, detail="PO not found")
+    await db.vendor_pos.update_one({"id": vpo_id}, {"$set": {
+        "vendor_dispatched": True,
+        "vendor_dispatch_date": body.get("dispatch_date") or datetime.now().date().isoformat(),
+        "vendor_courier": body.get("courier", ""),
+        "vendor_tracking": body.get("tracking", ""),
+        "updated_at": now_iso(),
+    }})
+    await audit_log(user["id"], "vendor_po.dispatched_by_vendor", "vendor_po", vpo_id, body)
+    return await coll_get("vendor_pos", vpo_id)
+
+
+@api.post("/vendor-portal/pos/{vpo_id}/upload-certificate")
+async def vendor_upload_cert(vpo_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Body: { file_id, doc_type, name }. File must already be uploaded via /api/files/upload."""
+    vendor_id = await _require_vendor(user)
+    vpo = await db.vendor_pos.find_one({"id": vpo_id, "vendor_id": vendor_id}, {"_id": 0})
+    if not vpo:
+        raise HTTPException(status_code=404, detail="PO not found")
+    file_meta = await db.files.find_one({"id": body.get("file_id")}, {"_id": 0})
+    if not file_meta:
+        raise HTTPException(status_code=404, detail="File not found")
+    doc = {
+        "id": new_id(),
+        "name": body.get("name") or file_meta.get("original_name") or "Certificate",
+        "doc_type": body.get("doc_type", "certificate"),
+        "entity_type": "vendor_po",
+        "entity_id": vpo_id,
+        "revision": "R0",
+        "file_ref": body.get("file_id"),
+        "uploaded_by": user["id"],
+        "uploaded_by_name": user["name"],
+        "status": "pending_approval",
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "created_by": user["id"],
+    }
+    await db.documents.insert_one(doc)
+    await audit_log(user["id"], "vendor.upload_certificate", "document", doc["id"], {"vendor_po_id": vpo_id})
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+
+@api.get("/vendor-portal/me")
+async def vendor_me(user: dict = Depends(get_current_user)):
+    vendor_id = await _require_vendor(user)
+    vendor = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor record not found")
+    return {"user": user, "vendor": vendor}
+
+
+# ---------------------------------------------------------------------------
 # Startup: indexes + admin seed + demo seed
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
@@ -1394,7 +1552,8 @@ async def on_startup():
         "- Accounts: accounts@sumek.com / Sumek@12345\n"
         "- HR: hr@sumek.com / Sumek@12345\n"
         "- Operator: operator@sumek.com / Sumek@12345\n"
-        "- Inspector: inspector@sumek.com / Sumek@12345\n\n"
+        "- Inspector: inspector@sumek.com / Sumek@12345\n"
+        "- Vendor: vendor@aluindia.in / Vendor@12345  (role: vendor, vendor portal)\n\n"
         "Auth endpoints: /api/auth/login, /api/auth/logout, /api/auth/me, /api/auth/refresh\n"
     )
 

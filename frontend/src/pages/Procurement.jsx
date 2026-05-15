@@ -35,6 +35,16 @@ export default function Procurement() {
 
   const approvePR = async (id) => { await api.post(`/purchase-requisitions/${id}/approve`, { decision: "approved" }); load(); };
 
+  const createVendorLogin = async (v) => {
+    if (!v.email) { alert("Vendor must have an email first."); return; }
+    try {
+      const { data } = await api.post(`/vendors/${v.id}/create-login`, { email: v.email });
+      alert(`Login created.\nEmail: ${data.user.email}\nInitial password: ${data.initial_password}\nShare with the vendor securely.`);
+    } catch (e) {
+      alert(formatApiError(e.response?.data?.detail) || "Failed to create login");
+    }
+  };
+
   return (
     <div data-testid="procurement-page">
       <PageHeader title="Procurement & Outsourcing" subtitle="Stage 8 – PRs, vendor management, vendor POs, GRN tracking." />
@@ -72,13 +82,18 @@ export default function Procurement() {
           {vendors.length === 0 ? <EmptyState title="No vendors yet" /> : (
             <div className="card-surface overflow-hidden">
               <table className="data-table">
-                <thead><tr><th>Name</th><th>Contact</th><th>Category</th><th>Score</th></tr></thead>
+                <thead><tr><th>Name</th><th>Contact</th><th>Category</th><th>Score</th><th>Portal Login</th></tr></thead>
                 <tbody>{vendors.map(v => (
                   <tr key={v.id} data-testid={`vendor-row-${v.id}`}>
                     <td className="font-medium">{v.name}</td>
                     <td className="text-[12px]">{v.contact_person} · {v.email}</td>
                     <td className="uppercase text-[11px]">{v.category}</td>
                     <td className="mono">{v.performance_score?.toFixed(1)}</td>
+                    <td>
+                      <button className="btn-secondary !py-1 !text-[11px]" onClick={() => createVendorLogin(v)} data-testid={`vendor-create-login-${v.id}`}>
+                        Create login
+                      </button>
+                    </td>
                   </tr>
                 ))}</tbody>
               </table>

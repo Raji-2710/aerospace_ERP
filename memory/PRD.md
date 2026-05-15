@@ -33,6 +33,15 @@ director, admin, ppc_owner, design_owner, production_owner, qc_owner, stores_own
 - ✅ Demo seed data so the dashboard is non-empty on first open
 - ✅ Backend test suite at `/app/backend/tests/test_erp_backend.py` (18/20 passing, all critical paths)
 
+## What's Been Implemented (2026-02 V2 — Vendor Self-Service Portal)
+- ✅ New `vendor` role with `vendor_id` linkage to vendors collection
+- ✅ Vendor portal at `/vendor` (distinct dark-navy layout): My POs, Certificates, Profile
+- ✅ Vendor flows: acknowledge PO (with notes), notify dispatch (courier + tracking), upload material test certificates
+- ✅ Generic file upload endpoint (`/api/files/upload` + `/api/files/{id}`) writing to env-configurable `UPLOAD_DIR` — internal-server friendly
+- ✅ Admin / Procurement Owner can provision a vendor login from the Vendors tab ("Create login" button) — returns initial password to share securely
+- ✅ Auto-redirect by role on login (vendors → `/vendor`, internal users → `/`)
+- ✅ Seed: 1 vendor user (vendor@aluindia.in / Vendor@12345) with 2 demo POs tied to first vendor
+
 ## Backlog (P0 / P1 / P2)
 ### P0 (next iteration)
 - File upload endpoint w/ local-server-friendly storage path (env-configurable `UPLOAD_DIR`); link to documents collection
