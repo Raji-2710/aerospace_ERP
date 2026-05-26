@@ -33,6 +33,17 @@ director, admin, ppc_owner, design_owner, production_owner, qc_owner, stores_own
 - ✅ Demo seed data so the dashboard is non-empty on first open
 - ✅ Backend test suite at `/app/backend/tests/test_erp_backend.py` (18/20 passing, all critical paths)
 
+## What's Been Implemented (2026-02 V3 — Aerospace Depth)
+- ✅ **Lots & traceability**: `lots` + `lot_movements` collections with forward/backward genealogy API (`/api/lots/{id}/genealogy`)
+- ✅ **QC hold/release** at lot level — QC owner/inspector required to release
+- ✅ **Route cards + operation logs**: job-level operation sequencing, shopfloor start/complete logging with qty_ok / qty_rej, progress bar per card
+- ✅ **FAIR (First Article Inspection Report)** AS9102-style: characteristic-level pass/fail auto-computed from nominal ± tolerance vs measured; overall result; QC sign-off
+- ✅ **CAPA workflow** (Corrective + Preventive Action) linked to NCR/Complaint/Audit triggers; status: open → in_progress → verified → closed
+- ✅ **Configurable approval rules engine**: 10 default rules seeded (RFQ feasibility, Quotation, Vendor PO, Route Card release, Dispatch, FAIR, Payroll, Document, CAPA close, Lot release) — Admin → Approval Rules tab to add/edit/delete
+- ✅ **Document revision lock**: approved documents become `locked: true`; only new revision (`/documents/{id}/new-revision`) can supersede them
+- ✅ **Dashboard expanded to 14 KPI tiles** adding Lots on QC Hold, FAIR Pending, CAPA Open, Calibration Due (30d)
+- ✅ Sidebar restructured: Route Cards added to Operations, Lots & Traceability + FAIR added to Execution
+
 ## What's Been Implemented (2026-02 V2 — Vendor Self-Service Portal)
 - ✅ New `vendor` role with `vendor_id` linkage to vendors collection
 - ✅ Vendor portal at `/vendor` (distinct dark-navy layout): My POs, Certificates, Profile

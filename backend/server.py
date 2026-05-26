@@ -1117,8 +1117,37 @@ async def list_documents(entity_type: Optional[str] = None, entity_id: Optional[
 async def approve_document(doc_id: str, body: dict, user: dict = Depends(get_current_user)):
     await add_approval("document", doc_id, body.get("decision", "approved"), user, body.get("comments", ""))
     if body.get("decision", "approved") == "approved":
-        await db.documents.update_one({"id": doc_id}, {"$set": {"status": "approved", "updated_at": now_iso()}})
+        await db.documents.update_one({"id": doc_id},
+                                      {"$set": {"status": "approved", "locked": True, "updated_at": now_iso()}})
     return await coll_get("documents", doc_id)
+
+
+@api.post("/documents/{doc_id}/new-revision")
+async def new_doc_revision(doc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Locked / approved documents cannot be edited — only superseded by a new revision."""
+    orig = await coll_get("documents", doc_id)
+    next_rev_num = int(''.join(filter(str.isdigit, orig.get("revision", "R0"))) or 0) + 1
+    new_doc = {
+        "id": new_id(),
+        "name": orig.get("name"),
+        "doc_type": orig.get("doc_type"),
+        "entity_type": orig.get("entity_type"),
+        "entity_id": orig.get("entity_id"),
+        "revision": f"R{next_rev_num}",
+        "supersedes_id": doc_id,
+        "file_ref": body.get("file_ref") or orig.get("file_ref"),
+        "uploaded_by": user["id"],
+        "uploaded_by_name": user["name"],
+        "status": "draft",
+        "locked": False,
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "created_by": user["id"],
+    }
+    await db.documents.insert_one(new_doc)
+    await db.documents.update_one({"id": doc_id}, {"$set": {"superseded_by": new_doc["id"]}})
+    await audit_log(user["id"], "document.new_revision", "document", new_doc["id"], {"from": doc_id})
+    return {k: v for k, v in new_doc.items() if k != "_id"}
 
 
 @api.post("/comments")
@@ -1183,6 +1212,17 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
         + await db.payroll.count_documents({"status": "pending_approval"})
     )
 
+    # Phase 3 KPIs
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    soon = (datetime.now(timezone.utc) + timedelta(days=30)).date().isoformat()
+    calibration_due = await db.calibrations.count_documents({
+        "next_due_date": {"$lte": soon, "$ne": None},
+        "status": {"$ne": "retired"},
+    })
+    lots_on_hold = await db.lots.count_documents({"qc_hold": True})
+    capa_open = await db.capa.count_documents({"status": {"$nin": ["closed", "verified"]}})
+    fair_pending = await db.fair.count_documents({"status": "pending_approval"})
+
     return {
         "rfqs_pending": rfqs_pending,
         "quotations_pending": quotations_pending,
@@ -1194,6 +1234,10 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
         "dispatch_pending": dispatch_pending,
         "ncr_open": ncr_open,
         "director_approvals_pending": director_pending,
+        "calibration_due": calibration_due,
+        "lots_on_hold": lots_on_hold,
+        "capa_open": capa_open,
+        "fair_pending": fair_pending,
     }
 
 
@@ -1355,6 +1399,340 @@ async def vendor_me(user: dict = Depends(get_current_user)):
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor record not found")
     return {"user": user, "vendor": vendor}
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 — Aerospace Depth: Lots, Genealogy, Route Cards, Operation Logs,
+#                            FAIR, CAPA, Approval Rules, QC Hold/Release
+# ---------------------------------------------------------------------------
+
+# -------- Lots & Genealogy --------
+@api.post("/lots")
+async def create_lot(body: dict, user: dict = Depends(get_current_user)):
+    """Create a lot. parent_lot_ids[] enables forward/backward genealogy.
+    source_type: 'grn' | 'production' | 'manual'. status: 'available' | 'consumed' | 'qc_hold' | 'rejected'."""
+    doc = {
+        "id": new_id(),
+        "lot_no": body.get("lot_no") or f"LOT-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        "item_code": body.get("item_code", ""),
+        "item_name": body.get("item_name", ""),
+        "qty": float(body.get("qty", 0)),
+        "uom": body.get("uom", "pcs"),
+        "source_type": body.get("source_type", "manual"),
+        "source_ref_id": body.get("source_ref_id"),
+        "vendor_id": body.get("vendor_id"),
+        "mtc_file_ref": body.get("mtc_file_ref"),
+        "parent_lot_ids": body.get("parent_lot_ids", []),
+        "job_id": body.get("job_id"),
+        "operation_no": body.get("operation_no"),
+        "location": body.get("location", ""),
+        "shelf_life_end": body.get("shelf_life_end"),
+        "qc_hold": bool(body.get("qc_hold", False)),
+        "status": body.get("status", "available"),
+        "qr_code": body.get("qr_code", ""),
+    }
+    return await coll_create("lots", doc, user, "lot")
+
+
+@api.get("/lots")
+async def list_lots(status: Optional[str] = None, item_code: Optional[str] = None,
+                    qc_hold: Optional[bool] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if status: q["status"] = status
+    if item_code: q["item_code"] = item_code
+    if qc_hold is not None: q["qc_hold"] = qc_hold
+    return await coll_list("lots", q)
+
+
+@api.post("/lots/{lot_id}/hold")
+async def hold_lot(lot_id: str, body: dict, user: dict = Depends(get_current_user)):
+    await db.lots.update_one({"id": lot_id}, {"$set": {"qc_hold": True, "status": "qc_hold",
+                                                       "hold_reason": body.get("reason", ""),
+                                                       "updated_at": now_iso()}})
+    await audit_log(user["id"], "lot.hold", "lot", lot_id, body)
+    return await coll_get("lots", lot_id)
+
+
+@api.post("/lots/{lot_id}/release")
+async def release_lot(lot_id: str, body: dict, user: dict = Depends(get_current_user)):
+    if user.get("role") not in ("qc_owner", "director", "admin", "inspector"):
+        raise HTTPException(status_code=403, detail="Only QC/Inspector/Director can release a lot")
+    await db.lots.update_one({"id": lot_id}, {"$set": {"qc_hold": False, "status": "available",
+                                                       "release_notes": body.get("notes", ""),
+                                                       "updated_at": now_iso()}})
+    await add_approval("lot", lot_id, "released", user, body.get("notes", ""))
+    return await coll_get("lots", lot_id)
+
+
+@api.post("/lots/{lot_id}/reject")
+async def reject_lot(lot_id: str, body: dict, user: dict = Depends(get_current_user)):
+    await db.lots.update_one({"id": lot_id}, {"$set": {"status": "rejected",
+                                                       "reject_reason": body.get("reason", ""),
+                                                       "updated_at": now_iso()}})
+    await audit_log(user["id"], "lot.reject", "lot", lot_id, body)
+    return await coll_get("lots", lot_id)
+
+
+@api.post("/lot-movements")
+async def create_lot_movement(body: dict, user: dict = Depends(get_current_user)):
+    """type: consume | produce | transfer. Updates lot qty and creates a movement record."""
+    doc = {
+        "id": new_id(),
+        "lot_id": body.get("lot_id"),
+        "to_lot_id": body.get("to_lot_id"),
+        "type": body.get("type", "consume"),
+        "qty": float(body.get("qty", 0)),
+        "job_id": body.get("job_id"),
+        "operation_no": body.get("operation_no"),
+        "machine_id": body.get("machine_id"),
+        "operator_id": body.get("operator_id"),
+        "notes": body.get("notes", ""),
+    }
+    if doc["type"] == "consume" and doc["lot_id"]:
+        await db.lots.update_one({"id": doc["lot_id"]}, {"$inc": {"qty": -doc["qty"]}})
+        # if to_lot present (this is a production output) link parent
+        if doc["to_lot_id"]:
+            await db.lots.update_one({"id": doc["to_lot_id"]},
+                                     {"$addToSet": {"parent_lot_ids": doc["lot_id"]}})
+    elif doc["type"] == "produce" and doc["to_lot_id"]:
+        await db.lots.update_one({"id": doc["to_lot_id"]}, {"$inc": {"qty": doc["qty"]}})
+    elif doc["type"] == "transfer" and doc["lot_id"]:
+        if body.get("location"):
+            await db.lots.update_one({"id": doc["lot_id"]}, {"$set": {"location": body["location"]}})
+    return await coll_create("lot_movements", doc, user, "lot_movement")
+
+
+@api.get("/lot-movements")
+async def list_lot_movements(lot_id: Optional[str] = None, job_id: Optional[str] = None,
+                              user: dict = Depends(get_current_user)):
+    q = {}
+    if lot_id:
+        q["$or"] = [{"lot_id": lot_id}, {"to_lot_id": lot_id}]
+    if job_id:
+        q["job_id"] = job_id
+    return await coll_list("lot_movements", q)
+
+
+@api.get("/lots/{lot_id}/genealogy")
+async def lot_genealogy(lot_id: str, user: dict = Depends(get_current_user)):
+    """Returns ancestors (backward) and descendants (forward) of a lot."""
+    lot = await coll_get("lots", lot_id)
+
+    async def collect_parents(lid: str, depth: int = 0, seen: set = None):
+        seen = seen or set()
+        if lid in seen or depth > 8:
+            return []
+        seen.add(lid)
+        l = await db.lots.find_one({"id": lid}, {"_id": 0})
+        if not l:
+            return []
+        parents = []
+        for pid in (l.get("parent_lot_ids") or []):
+            p = await db.lots.find_one({"id": pid}, {"_id": 0})
+            if p:
+                p["ancestors"] = await collect_parents(pid, depth + 1, seen)
+                parents.append(p)
+        return parents
+
+    async def collect_children(lid: str, depth: int = 0, seen: set = None):
+        seen = seen or set()
+        if lid in seen or depth > 8:
+            return []
+        seen.add(lid)
+        children = await db.lots.find({"parent_lot_ids": lid}, {"_id": 0}).to_list(200)
+        for c in children:
+            c["descendants"] = await collect_children(c["id"], depth + 1, seen)
+        return children
+
+    ancestors = await collect_parents(lot_id)
+    descendants = await collect_children(lot_id)
+    movements = await list_lot_movements(lot_id=lot_id, user=user)
+    return {"lot": lot, "ancestors": ancestors, "descendants": descendants, "movements": movements}
+
+
+# -------- Route Cards + Operation Logs --------
+@api.post("/route-cards")
+async def create_route_card(body: dict, user: dict = Depends(get_current_user)):
+    doc = {
+        "id": new_id(),
+        "job_id": body.get("job_id"),
+        "card_no": body.get("card_no") or f"RC-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        "part_no": body.get("part_no", ""),
+        "qty_order": float(body.get("qty_order", 0)),
+        "operations": body.get("operations", []),  # [{op_no, operation, machine, std_time, setup_time, inspection_after, status}]
+        "revision": body.get("revision", "R0"),
+        "status": body.get("status", "draft"),
+    }
+    return await coll_create("route_cards", doc, user, "route_card")
+
+
+@api.get("/route-cards")
+async def list_route_cards(job_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {"job_id": job_id} if job_id else {}
+    return await coll_list("route_cards", q)
+
+
+@api.patch("/route-cards/{rc_id}")
+async def patch_route_card(rc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    return await coll_patch("route_cards", rc_id, body, user, "route_card")
+
+
+@api.post("/route-cards/{rc_id}/release")
+async def release_route_card(rc_id: str, body: dict, user: dict = Depends(get_current_user)):
+    """Production release approval — director + design + qc sign off needed in real life."""
+    await add_approval("route_card", rc_id, body.get("decision", "approved"), user, body.get("comments", ""))
+    if body.get("decision", "approved") == "approved" and is_director_or_admin(user):
+        await db.route_cards.update_one({"id": rc_id}, {"$set": {"status": "released", "updated_at": now_iso()}})
+    return await coll_get("route_cards", rc_id)
+
+
+@api.post("/operation-logs")
+async def create_op_log(body: dict, user: dict = Depends(get_current_user)):
+    doc = {
+        "id": new_id(),
+        "route_card_id": body.get("route_card_id"),
+        "job_id": body.get("job_id"),
+        "op_no": int(body.get("op_no", 0)),
+        "operation": body.get("operation", ""),
+        "machine_id": body.get("machine_id"),
+        "operator_id": body.get("operator_id"),
+        "start_ts": body.get("start_ts") or now_iso(),
+        "end_ts": body.get("end_ts"),
+        "qty_ok": float(body.get("qty_ok", 0)),
+        "qty_rej": float(body.get("qty_rej", 0)),
+        "deviation": body.get("deviation", ""),
+        "status": body.get("status", "in_progress"),  # in_progress | completed | blocked
+    }
+    return await coll_create("operation_logs", doc, user, "operation_log")
+
+
+@api.get("/operation-logs")
+async def list_op_logs(route_card_id: Optional[str] = None, job_id: Optional[str] = None,
+                       user: dict = Depends(get_current_user)):
+    q = {}
+    if route_card_id: q["route_card_id"] = route_card_id
+    if job_id: q["job_id"] = job_id
+    return await coll_list("operation_logs", q)
+
+
+@api.patch("/operation-logs/{ol_id}")
+async def patch_op_log(ol_id: str, body: dict, user: dict = Depends(get_current_user)):
+    return await coll_patch("operation_logs", ol_id, body, user, "operation_log")
+
+
+# -------- FAIR (First Article Inspection Report) --------
+@api.post("/fair")
+async def create_fair(body: dict, user: dict = Depends(get_current_user)):
+    chars = body.get("characteristics", [])
+    for c in chars:
+        try:
+            nom = float(c.get("nominal", 0))
+            measured = float(c.get("measured", 0))
+            tol_plus = float(c.get("tol_plus", 0))
+            tol_minus = float(c.get("tol_minus", 0))
+            c["result"] = "OK" if (nom - tol_minus) <= measured <= (nom + tol_plus) else "NOK"
+        except Exception:
+            c["result"] = c.get("result", "PENDING")
+    overall = "OK" if chars and all(c.get("result") == "OK" for c in chars) else ("NOK" if any(c.get("result") == "NOK" for c in chars) else "PENDING")
+    doc = {
+        "id": new_id(),
+        "fair_no": body.get("fair_no") or f"FAIR-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        "job_id": body.get("job_id"),
+        "part_no": body.get("part_no", ""),
+        "drawing_ref": body.get("drawing_ref", ""),
+        "balloon_drawing_file": body.get("balloon_drawing_file"),
+        "characteristics": chars,
+        "overall_result": overall,
+        "inspector_id": body.get("inspector_id"),
+        "notes": body.get("notes", ""),
+        "status": body.get("status", "pending_approval"),
+    }
+    return await coll_create("fair", doc, user, "fair")
+
+
+@api.get("/fair")
+async def list_fair(job_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {"job_id": job_id} if job_id else {}
+    return await coll_list("fair", q)
+
+
+@api.patch("/fair/{fid}")
+async def patch_fair(fid: str, body: dict, user: dict = Depends(get_current_user)):
+    return await coll_patch("fair", fid, body, user, "fair")
+
+
+@api.post("/fair/{fid}/approve")
+async def approve_fair(fid: str, body: dict, user: dict = Depends(get_current_user)):
+    await add_approval("fair", fid, body.get("decision", "approved"), user, body.get("comments", ""))
+    if body.get("decision", "approved") == "approved" and user.get("role") in ("qc_owner", "director", "admin"):
+        await db.fair.update_one({"id": fid}, {"$set": {"status": "approved", "updated_at": now_iso()}})
+    return await coll_get("fair", fid)
+
+
+# -------- CAPA --------
+@api.post("/capa")
+async def create_capa(body: dict, user: dict = Depends(get_current_user)):
+    doc = {
+        "id": new_id(),
+        "capa_no": body.get("capa_no") or f"CAPA-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        "trigger": body.get("trigger", "ncr"),  # ncr | complaint | audit | internal
+        "trigger_ref_id": body.get("trigger_ref_id"),
+        "title": body.get("title", ""),
+        "description": body.get("description", ""),
+        "root_cause": body.get("root_cause", ""),
+        "corrective_action": body.get("corrective_action", ""),
+        "preventive_action": body.get("preventive_action", ""),
+        "owner_role": body.get("owner_role", "qc_owner"),
+        "owner_id": body.get("owner_id"),
+        "due_date": body.get("due_date"),
+        "effectiveness_review": body.get("effectiveness_review", ""),
+        "status": body.get("status", "open"),  # open | in_progress | verified | closed
+    }
+    return await coll_create("capa", doc, user, "capa")
+
+
+@api.get("/capa")
+async def list_capa(status: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {"status": status} if status else {}
+    return await coll_list("capa", q)
+
+
+@api.patch("/capa/{cid}")
+async def patch_capa(cid: str, body: dict, user: dict = Depends(get_current_user)):
+    return await coll_patch("capa", cid, body, user, "capa")
+
+
+# -------- Approval Rules (configurable) --------
+@api.post("/approval-rules")
+async def create_approval_rule(body: dict, admin: dict = Depends(require_roles("admin", "director"))):
+    doc = {
+        "id": new_id(),
+        "entity_type": body.get("entity_type"),
+        "stage": body.get("stage", "release"),
+        "required_roles": body.get("required_roles", []),
+        "min_approvers": int(body.get("min_approvers", 1)),
+        "sequence": body.get("sequence", "any-order"),
+        "active": bool(body.get("active", True)),
+    }
+    return await coll_create("approval_rules", doc, admin, "approval_rule")
+
+
+@api.get("/approval-rules")
+async def list_approval_rules(user: dict = Depends(get_current_user)):
+    return await coll_list("approval_rules")
+
+
+@api.patch("/approval-rules/{rid}")
+async def patch_approval_rule(rid: str, body: dict,
+                               admin: dict = Depends(require_roles("admin", "director"))):
+    return await coll_patch("approval_rules", rid, body, admin, "approval_rule")
+
+
+@api.delete("/approval-rules/{rid}")
+async def delete_approval_rule(rid: str, admin: dict = Depends(require_roles("admin", "director"))):
+    await db.approval_rules.delete_one({"id": rid})
+    await audit_log(admin["id"], "approval_rule.delete", "approval_rule", rid)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1535,6 +1913,89 @@ async def on_startup():
         ])
 
         logger.info("Seeded demo data")
+
+    # Phase 3 seed: default approval rules (idempotent)
+    default_rules = [
+        ("rfq", "feasibility", ["ppc_owner", "director"], 2),
+        ("quotation", "release", ["accounts_owner", "director"], 2),
+        ("vendor_po", "release", ["procurement_owner", "director"], 2),
+        ("route_card", "release", ["design_owner", "qc_owner", "director"], 3),
+        ("dispatch", "release", ["qc_owner", "stores_owner", "director"], 3),
+        ("fair", "release", ["qc_owner", "director"], 2),
+        ("payroll", "release", ["hr_owner", "director"], 2),
+        ("document", "release", ["design_owner", "director"], 2),
+        ("capa", "close", ["qc_owner", "director"], 2),
+        ("lot", "release", ["qc_owner"], 1),
+    ]
+    for entity_type, stage, roles, min_a in default_rules:
+        if not await db.approval_rules.find_one({"entity_type": entity_type, "stage": stage}):
+            await db.approval_rules.insert_one({
+                "id": new_id(),
+                "entity_type": entity_type,
+                "stage": stage,
+                "required_roles": roles,
+                "min_approvers": min_a,
+                "sequence": "any-order",
+                "active": True,
+                "created_at": now_iso(),
+                "updated_at": now_iso(),
+            })
+
+    # Phase 3 seed: demo lots + route card (idempotent)
+    if await db.lots.count_documents({}) == 0:
+        admin_doc = await db.users.find_one({"email": admin_email}, {"_id": 0})
+        first_job = await db.jobs.find_one({}, {"_id": 0})
+        if admin_doc:
+            parent_lot = {
+                "id": new_id(), "lot_no": "LOT-RAW-AL7075-001",
+                "item_code": "AL7075-50", "item_name": "Al7075-T6 Bar Ø50",
+                "qty": 30, "uom": "kg", "source_type": "grn",
+                "parent_lot_ids": [], "location": "Rack A1",
+                "qc_hold": False, "status": "available",
+                "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
+            }
+            child_lot = {
+                "id": new_id(), "lot_no": "LOT-WIP-JOB101-001",
+                "item_code": "LDG-LUG", "item_name": "Landing gear lug",
+                "qty": 50, "uom": "pcs", "source_type": "production",
+                "parent_lot_ids": [parent_lot["id"]],
+                "job_id": first_job["id"] if first_job else None,
+                "operation_no": 30, "location": "WIP Bin",
+                "qc_hold": True, "status": "qc_hold",
+                "hold_reason": "Awaiting in-process inspection",
+                "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
+            }
+            await db.lots.insert_many([parent_lot, child_lot])
+            await db.lot_movements.insert_one({
+                "id": new_id(), "lot_id": parent_lot["id"], "to_lot_id": child_lot["id"],
+                "type": "consume", "qty": 15, "job_id": child_lot["job_id"],
+                "operation_no": 30, "notes": "Material issued to Op-30",
+                "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
+            })
+            if first_job:
+                await db.route_cards.insert_one({
+                    "id": new_id(), "job_id": first_job["id"], "card_no": "RC-2024-0101",
+                    "part_no": "LDG-LUG-A", "qty_order": 100,
+                    "operations": [
+                        {"op_no": 10, "operation": "Saw cut", "machine": "BANDSAW-01", "std_time_min": 5, "status": "completed"},
+                        {"op_no": 20, "operation": "Rough turn", "machine": "CNC-VMC-01", "std_time_min": 22, "status": "completed"},
+                        {"op_no": 30, "operation": "Finish mill", "machine": "CNC-VMC-01", "std_time_min": 35, "status": "in_progress"},
+                        {"op_no": 40, "operation": "Drilling", "machine": "CNC-HMC-01", "std_time_min": 12, "status": "pending"},
+                        {"op_no": 50, "operation": "Deburr", "machine": "MANUAL", "std_time_min": 8, "status": "pending"},
+                        {"op_no": 60, "operation": "Final Inspection", "machine": "CMM-01", "std_time_min": 15, "status": "pending"},
+                    ],
+                    "revision": "R0", "status": "released",
+                    "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
+                })
+            # Calibration with near-due date (for dashboard alert)
+            await db.calibrations.insert_one({
+                "id": new_id(), "instrument": "Mitutoyo Micrometer 0-25mm",
+                "instrument_no": "MIC-001",
+                "last_cal_date": (datetime.now() - timedelta(days=320)).date().isoformat(),
+                "next_due_date": (datetime.now() + timedelta(days=15)).date().isoformat(),
+                "certificate_ref": "CAL-2024-001", "status": "active",
+                "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
+            })
 
     # Write test credentials
     creds_path = Path("/app/memory")

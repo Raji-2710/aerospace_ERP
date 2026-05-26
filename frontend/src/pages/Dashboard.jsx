@@ -14,6 +14,10 @@ const tiles = [
   { key: "dispatch_pending", label: "Dispatch Pending", accent: "blue", to: "/dispatch" },
   { key: "ncr_open", label: "Rework / NCR Open", accent: "red", to: "/qc" },
   { key: "director_approvals_pending", label: "Director Approvals", accent: "amber", to: "/quotations" },
+  { key: "lots_on_hold", label: "Lots on QC Hold", accent: "red", to: "/lots" },
+  { key: "fair_pending", label: "FAIR Pending", accent: "amber", to: "/fair" },
+  { key: "capa_open", label: "CAPA Open", accent: "red", to: "/qc" },
+  { key: "calibration_due", label: "Calibration Due (30d)", accent: "amber", to: "/machines" },
 ];
 
 export default function Dashboard() {

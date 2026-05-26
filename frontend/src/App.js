@@ -17,6 +17,9 @@ import HR from "./pages/HR";
 import { Production, Machines, Accounts, Documents, Feedback } from "./pages/SimplePages";
 import { Admin, Audit } from "./pages/AdminPages";
 import VendorPortal, { VendorProfile, VendorDocs } from "./pages/VendorPortal";
+import Lots from "./pages/Lots";
+import RouteCards from "./pages/RouteCards";
+import FAIR from "./pages/FAIR";
 
 function Shell({ children }) {
   return (
@@ -58,6 +61,9 @@ export default function App() {
           <Route path="/quotations" element={<Shell><Quotations /></Shell>} />
           <Route path="/pos" element={<Shell><POs /></Shell>} />
           <Route path="/jobs" element={<Shell><Jobs /></Shell>} />
+          <Route path="/route-cards" element={<Shell><RouteCards /></Shell>} />
+          <Route path="/lots" element={<Shell><Lots /></Shell>} />
+          <Route path="/fair" element={<Shell><FAIR /></Shell>} />
           <Route path="/procurement" element={<Shell><Procurement /></Shell>} />
           <Route path="/procurement/vendor-pos" element={<Shell><VendorPOs /></Shell>} />
           <Route path="/stores" element={<Shell><Stores /></Shell>} />

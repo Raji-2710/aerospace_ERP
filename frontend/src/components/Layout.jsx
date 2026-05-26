@@ -5,7 +5,7 @@ import {
   LayoutDashboard, FileText, Receipt, ScrollText, Briefcase,
   ShoppingCart, Boxes, Factory, ShieldCheck, Truck,
   Users, Wallet, FolderOpen, Settings, History, LogOut,
-  Wrench, Search, Bell, ClipboardCheck,
+  Wrench, Search, Bell, ClipboardCheck, GitBranch, Route, Award,
 } from "lucide-react";
 
 const navGroups = [
@@ -17,6 +17,7 @@ const navGroups = [
       { to: "/quotations", label: "Quotations", icon: Receipt, testid: "sidebar-nav-quotations" },
       { to: "/pos", label: "Customer POs", icon: ScrollText, testid: "sidebar-nav-pos" },
       { to: "/jobs", label: "Projects / Jobs", icon: Briefcase, testid: "sidebar-nav-jobs" },
+      { to: "/route-cards", label: "Route Cards", icon: Route, testid: "sidebar-nav-routecards" },
     ],
   },
   {
@@ -24,8 +25,10 @@ const navGroups = [
     items: [
       { to: "/procurement", label: "Procurement", icon: ShoppingCart, testid: "sidebar-nav-procurement" },
       { to: "/stores", label: "Stores & Inventory", icon: Boxes, testid: "sidebar-nav-stores" },
+      { to: "/lots", label: "Lots & Traceability", icon: GitBranch, testid: "sidebar-nav-lots" },
       { to: "/production", label: "Production", icon: Factory, testid: "sidebar-nav-production" },
-      { to: "/qc", label: "QC & NCR", icon: ShieldCheck, testid: "sidebar-nav-qc" },
+      { to: "/qc", label: "QC & NCR · CAPA", icon: ShieldCheck, testid: "sidebar-nav-qc" },
+      { to: "/fair", label: "FAIR", icon: Award, testid: "sidebar-nav-fair" },
       { to: "/dispatch", label: "Dispatch", icon: Truck, testid: "sidebar-nav-dispatch" },
       { to: "/machines", label: "Machines & Calibration", icon: Wrench, testid: "sidebar-nav-machines" },
     ],
@@ -37,7 +40,7 @@ const navGroups = [
       { to: "/accounts", label: "Accounts", icon: Wallet, testid: "sidebar-nav-accounts" },
       { to: "/documents", label: "Documents", icon: FolderOpen, testid: "sidebar-nav-documents" },
       { to: "/feedback", label: "Customer Feedback", icon: ClipboardCheck, testid: "sidebar-nav-feedback" },
-      { to: "/admin", label: "Users & Roles", icon: Settings, testid: "sidebar-nav-admin" },
+      { to: "/admin", label: "Users · Approval Rules", icon: Settings, testid: "sidebar-nav-admin" },
       { to: "/audit", label: "Audit Logs", icon: History, testid: "sidebar-nav-audit" },
     ],
   },
