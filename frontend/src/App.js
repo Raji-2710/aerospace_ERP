@@ -20,6 +20,10 @@ import VendorPortal, { VendorProfile, VendorDocs } from "./pages/VendorPortal";
 import Lots from "./pages/Lots";
 import RouteCards from "./pages/RouteCards";
 import FAIR from "./pages/FAIR";
+import Reports from "./pages/Reports";
+import CustomerLayout from "./components/CustomerLayout";
+import CustomerPortal, { CustomerDispatches, CustomerInvoices } from "./pages/CustomerPortal";
+import Profile from "./pages/Profile";
 
 function Shell({ children }) {
   return (
@@ -40,6 +44,7 @@ function VendorShell({ children }) {
 function RoleGate({ children }) {
   const { user } = useAuth();
   if (user?.role === "vendor") return <Navigate to="/vendor" replace />;
+  if (user?.role === "customer") return <Navigate to="/customer" replace />;
   return <Layout>{children}</Layout>;
 }
 
@@ -47,6 +52,16 @@ function VendorOnlyGate({ children }) {
   const { user } = useAuth();
   if (user?.role !== "vendor") return <Navigate to="/" replace />;
   return <VendorLayout>{children}</VendorLayout>;
+}
+
+function CustomerOnlyGate({ children }) {
+  const { user } = useAuth();
+  if (user?.role !== "customer") return <Navigate to="/" replace />;
+  return <CustomerLayout>{children}</CustomerLayout>;
+}
+
+function CustomerShell({ children }) {
+  return <ProtectedRoute><CustomerOnlyGate>{children}</CustomerOnlyGate></ProtectedRoute>;
 }
 
 export default function App() {
@@ -80,6 +95,12 @@ export default function App() {
           <Route path="/vendor" element={<VendorShell><VendorPortal /></VendorShell>} />
           <Route path="/vendor/documents" element={<VendorShell><VendorDocs /></VendorShell>} />
           <Route path="/vendor/profile" element={<VendorShell><VendorProfile /></VendorShell>} />
+          <Route path="/customer" element={<CustomerShell><CustomerPortal /></CustomerShell>} />
+          <Route path="/customer/jobs" element={<CustomerShell><CustomerPortal /></CustomerShell>} />
+          <Route path="/customer/dispatches" element={<CustomerShell><CustomerDispatches /></CustomerShell>} />
+          <Route path="/customer/invoices" element={<CustomerShell><CustomerInvoices /></CustomerShell>} />
+          <Route path="/reports" element={<Shell><Reports /></Shell>} />
+          <Route path="/profile" element={<Shell><Profile /></Shell>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

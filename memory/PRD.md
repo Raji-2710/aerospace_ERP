@@ -33,6 +33,16 @@ director, admin, ppc_owner, design_owner, production_owner, qc_owner, stores_own
 - ✅ Demo seed data so the dashboard is non-empty on first open
 - ✅ Backend test suite at `/app/backend/tests/test_erp_backend.py` (18/20 passing, all critical paths)
 
+## What's Been Implemented (2026-02 V4 — Reports + PDFs + Customer Portal + 2FA)
+- ✅ **Reports module** (`/reports`): 6 reports with Recharts visuals — Machine OEE (Availability × Performance × Quality), Supplier Performance (on-time %, overdue count), Stock Ageing (0-30d/31-90d/91-180d/>180d buckets), NCR Pareto (by severity + root cause), Project Cost (material + labour roll-up from PRs/Vendor POs/operation logs), Tool Life / Calibration (overdue / due soon / OK)
+- ✅ **Printable HTML / PDF** for Quotation, Job Card (route card), FAIR (AS9102-style), Payslip — opens styled HTML with auto "Print / Save as PDF" button (uses browser print-to-PDF; zero new deps)
+- ✅ **Notifications**: `notifications` collection + bell icon in topbar with unread badge + dropdown; fired on customer-RFQ submission → PPC/Director, quotation approval → Accounts/PPC, dispatch approval → Accounts/Stores; backend logs an `EMAIL_SINK` line for every notification (ready for Resend/SendGrid plug-in later)
+- ✅ **Customer Self-Service Portal** at `/customer` (dark-emerald theme to differentiate from vendor): Submit RFQ, My RFQs, Active Orders with progress %, Dispatches, Invoices. Admin/Accounts/Director can provision a customer login via `POST /api/customers/create-login`. Seeded `buyer@hal.in / Customer@12345`
+- ✅ **2FA (TOTP)** for Director + Admin: `/api/auth/2fa/setup` returns secret + otpauth URL → QR via api.qrserver.com → `/verify` → enabled. Login becomes 2-step (password → OTP). Compatible with Google/Microsoft/**Zoho** Authenticator
+- ✅ **IP allowlist** for Director role via `IP_ALLOWLIST` env var (comma-separated). Empty = no restriction (current default). Enforced at login for role=director.
+- ✅ Auto-redirect on login by role: vendor → `/vendor`, customer → `/customer`, internal → `/`
+- ✅ Sidebar adds: Reports & Analytics, Profile & 2FA
+
 ## What's Been Implemented (2026-02 V3 — Aerospace Depth)
 - ✅ **Lots & traceability**: `lots` + `lot_movements` collections with forward/backward genealogy API (`/api/lots/{id}/genealogy`)
 - ✅ **QC hold/release** at lot level — QC owner/inspector required to release

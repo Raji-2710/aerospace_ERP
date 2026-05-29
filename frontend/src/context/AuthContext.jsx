@@ -22,8 +22,11 @@ export function AuthProvider({ children }) {
     fetchMe();
   }, []);
 
-  const login = async (email, password) => {
-    const { data } = await api.post("/auth/login", { email, password });
+  const login = async (email, password, otp = null) => {
+    const { data } = await api.post("/auth/login", { email, password, otp });
+    if (data?.requires_otp) {
+      return data;  // caller will show OTP step
+    }
     setUser(data);
     return data;
   };

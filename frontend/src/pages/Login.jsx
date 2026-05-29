@@ -9,6 +9,8 @@ export default function Login() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("admin@sumek.com");
   const [password, setPassword] = useState("Admin@12345");
+  const [otp, setOtp] = useState("");
+  const [needOtp, setNeedOtp] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -16,7 +18,12 @@ export default function Login() {
     e.preventDefault();
     setError(""); setLoading(true);
     try {
-      await login(email, password);
+      const res = await login(email, password, needOtp ? otp : null);
+      if (res?.requires_otp) {
+        setNeedOtp(true);
+        setLoading(false);
+        return;
+      }
       navigate("/");
     } catch (err) {
       setError(formatApiError(err.response?.data?.detail) || "Login failed");
@@ -59,18 +66,26 @@ export default function Login() {
           <form onSubmit={onSubmit} className="space-y-4">
             <div>
               <label className="label-field">Email</label>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required disabled={needOtp}
                 className="input-field" data-testid="login-email-input" />
             </div>
             <div>
               <label className="label-field">Password</label>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required disabled={needOtp}
                 className="input-field" data-testid="login-password-input" />
             </div>
+            {needOtp && (
+              <div>
+                <label className="label-field">Authenticator code</label>
+                <input type="text" value={otp} onChange={(e) => setOtp(e.target.value)} required maxLength={6}
+                  className="input-field mono" placeholder="6-digit code" data-testid="login-otp-input" autoFocus />
+              </div>
+            )}
             {error && <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2" data-testid="login-error">{error}</div>}
             <button type="submit" disabled={loading} className="btn-primary w-full" data-testid="login-submit-button">
-              {loading ? "Signing in…" : "Sign in"}
+              {loading ? "Signing in…" : (needOtp ? "Verify code" : "Sign in")}
             </button>
+            {needOtp && <button type="button" className="btn-secondary w-full" onClick={() => { setNeedOtp(false); setOtp(""); setError(""); }}>Back</button>}
           </form>
 
           <div className="mt-8 border-t border-gray-200 pt-4 text-[11px] text-gray-500">

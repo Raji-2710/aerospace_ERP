@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any
 
 import bcrypt
 import jwt
+import pyotp
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query, UploadFile, File
 from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware
@@ -31,6 +32,8 @@ JWT_SECRET = os.environ["JWT_SECRET"]
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", str(ROOT_DIR.parent / "uploads")))
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+IP_ALLOWLIST = [ip.strip() for ip in os.environ.get("IP_ALLOWLIST", "").split(",") if ip.strip()]
+TWO_FA_ROLES = {"director", "admin"}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("sumek_erp")
@@ -44,7 +47,7 @@ api = APIRouter(prefix="/api")
 ROLES = [
     "director", "admin", "ppc_owner", "design_owner", "production_owner",
     "qc_owner", "stores_owner", "procurement_owner", "accounts_owner",
-    "hr_owner", "machine_operator", "inspector", "vendor",
+    "hr_owner", "machine_operator", "inspector", "vendor", "customer",
 ]
 
 DEPARTMENTS = [
@@ -179,6 +182,7 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    otp: Optional[str] = None
 
 
 class GenericId(BaseModel):
@@ -240,6 +244,18 @@ async def login(payload: LoginIn, response: Response, request: Request):
             upsert=True,
         )
         raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    # IP allowlist enforcement for directors when configured
+    if IP_ALLOWLIST and user.get("role") == "director" and ip not in IP_ALLOWLIST:
+        raise HTTPException(status_code=403, detail=f"Director access not permitted from this IP ({ip})")
+
+    # 2FA enforcement: if user has totp enabled and is in protected role, require otp
+    if user.get("totp_enabled") and user.get("role") in TWO_FA_ROLES:
+        if not payload.otp:
+            return {"requires_otp": True, "email": user["email"]}
+        totp = pyotp.TOTP(user["totp_secret"])
+        if not totp.verify(payload.otp, valid_window=1):
+            raise HTTPException(status_code=401, detail="Invalid OTP code")
 
     await db.login_attempts.delete_one({"identifier": identifier})
 
@@ -529,6 +545,10 @@ async def approve_quotation(qid: str, body: dict, user: dict = Depends(get_curre
     await add_approval("quotation", qid, decision, user, body.get("comments", ""))
     if decision == "approved" and is_director_or_admin(user):
         await db.quotations.update_one({"id": qid}, {"$set": {"status": "approved", "updated_at": now_iso()}})
+        q = await coll_get("quotations", qid)
+        await notify(["accounts_owner", "ppc_owner"], "Quotation approved",
+                     f"{q.get('quote_no')} for {q.get('customer')} approved by {user['name']}",
+                     link="/quotations", entity_type="quotation", entity_id=qid)
     elif decision == "rejected":
         await db.quotations.update_one({"id": qid}, {"$set": {"status": "rejected", "updated_at": now_iso()}})
     return await coll_get("quotations", qid)
@@ -937,6 +957,10 @@ async def approve_dispatch(did: str, body: dict, user: dict = Depends(get_curren
     await add_approval("dispatch", did, body.get("decision", "approved"), user, body.get("comments", ""))
     if body.get("decision", "approved") == "approved" and is_director_or_admin(user):
         await db.dispatches.update_one({"id": did}, {"$set": {"status": "dispatched", "updated_at": now_iso()}})
+        d = await coll_get("dispatches", did)
+        await notify(["accounts_owner", "stores_owner"], "Dispatch approved",
+                     f"{d.get('dispatch_no')} to {d.get('customer')} dispatched.",
+                     link="/dispatch", entity_type="dispatch", entity_id=did)
     return await coll_get("dispatches", did)
 
 
@@ -1736,6 +1760,456 @@ async def delete_approval_rule(rid: str, admin: dict = Depends(require_roles("ad
 
 
 # ---------------------------------------------------------------------------
+# Phase 4 — Reports, PDFs, Notifications, Customer Portal, 2FA, IP allowlist
+# ---------------------------------------------------------------------------
+
+# -------- Notifications (in-app; logged to backend logs for now) --------
+async def notify(roles: List[str], title: str, body: str, link: Optional[str] = None,
+                 entity_type: Optional[str] = None, entity_id: Optional[str] = None):
+    if not roles:
+        return
+    users = await db.users.find({"role": {"$in": roles}, "active": True}, {"_id": 0, "id": 1}).to_list(500)
+    docs = []
+    ts = now_iso()
+    for u in users:
+        docs.append({
+            "id": new_id(), "user_id": u["id"], "title": title, "body": body, "link": link,
+            "entity_type": entity_type, "entity_id": entity_id,
+            "read": False, "created_at": ts,
+        })
+    if docs:
+        await db.notifications.insert_many(docs)
+    logger.info("EMAIL_SINK | to roles=%s | %s — %s", roles, title, body)
+
+
+@api.get("/notifications")
+async def list_notifications(unread_only: bool = False, limit: int = 50,
+                              user: dict = Depends(get_current_user)):
+    q = {"user_id": user["id"]}
+    if unread_only:
+        q["read"] = False
+    return await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+
+
+@api.post("/notifications/{nid}/read")
+async def mark_notification_read(nid: str, user: dict = Depends(get_current_user)):
+    await db.notifications.update_one({"id": nid, "user_id": user["id"]}, {"$set": {"read": True}})
+    return {"ok": True}
+
+
+@api.post("/notifications/mark-all-read")
+async def mark_all_read(user: dict = Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user["id"]}, {"$set": {"read": True}})
+    return {"ok": True}
+
+
+# -------- Reports --------
+@api.get("/reports/machine-oee")
+async def report_machine_oee(user: dict = Depends(get_current_user)):
+    machines = await db.machines.find({}, {"_id": 0}).to_list(500)
+    rows = []
+    for m in machines:
+        logs = await db.operation_logs.find({"machine_id": m["id"]}, {"_id": 0}).to_list(1000)
+        total_ok = sum(float(l.get("qty_ok", 0)) for l in logs)
+        total_rej = sum(float(l.get("qty_rej", 0)) for l in logs)
+        quality_pct = round(100 * total_ok / (total_ok + total_rej), 1) if (total_ok + total_rej) else 100
+        util_pct = float(m.get("utilization_pct", 0))
+        # Simplified OEE = Availability(util) × Performance(95% default) × Quality
+        oee = round(util_pct * 0.95 * quality_pct / 100, 1)
+        rows.append({
+            "machine_id": m["id"], "name": m["name"], "type": m.get("type"),
+            "utilization_pct": util_pct, "quality_pct": quality_pct,
+            "performance_pct": 95, "oee_pct": oee,
+            "total_ok": total_ok, "total_rej": total_rej, "status": m.get("status"),
+        })
+    return sorted(rows, key=lambda r: r["oee_pct"], reverse=True)
+
+
+@api.get("/reports/supplier-performance")
+async def report_supplier_performance(user: dict = Depends(get_current_user)):
+    vendors = await db.vendors.find({}, {"_id": 0}).to_list(500)
+    rows = []
+    today = datetime.now().date().isoformat()
+    for v in vendors:
+        pos = await db.vendor_pos.find({"vendor_id": v["id"]}, {"_id": 0}).to_list(500)
+        total = len(pos)
+        on_time = sum(1 for p in pos if p.get("vendor_dispatched") and (not p.get("delivery_date") or
+                       (p.get("vendor_dispatch_date") or today) <= p["delivery_date"]))
+        delivered = sum(1 for p in pos if p.get("vendor_dispatched"))
+        overdue = sum(1 for p in pos if (not p.get("vendor_dispatched")) and p.get("delivery_date") and p["delivery_date"] < today)
+        on_time_pct = round(100 * on_time / delivered, 1) if delivered else 0
+        rows.append({
+            "vendor_id": v["id"], "name": v["name"], "category": v.get("category"),
+            "po_count": total, "delivered": delivered, "on_time": on_time, "overdue": overdue,
+            "on_time_pct": on_time_pct, "score": v.get("performance_score", 0),
+        })
+    return sorted(rows, key=lambda r: r["on_time_pct"], reverse=True)
+
+
+@api.get("/reports/stock-ageing")
+async def report_stock_ageing(user: dict = Depends(get_current_user)):
+    stock = await db.stock.find({}, {"_id": 0}).to_list(1000)
+    rows = []
+    now = datetime.now(timezone.utc)
+    for s in stock:
+        created = s.get("created_at") or now.isoformat()
+        try:
+            age_days = (now - datetime.fromisoformat(created.replace("Z", "+00:00"))).days
+        except Exception:
+            age_days = 0
+        bucket = "0-30d" if age_days <= 30 else "31-90d" if age_days <= 90 else "91-180d" if age_days <= 180 else ">180d"
+        below_min = (s.get("qty", 0) or 0) < (s.get("min_stock", 0) or 0)
+        rows.append({
+            "item_code": s["item_code"], "name": s.get("name"),
+            "qty": s.get("qty", 0), "min_stock": s.get("min_stock", 0),
+            "uom": s.get("uom"), "location": s.get("location"),
+            "age_days": age_days, "bucket": bucket, "below_min": below_min,
+        })
+    return rows
+
+
+@api.get("/reports/ncr-pareto")
+async def report_ncr_pareto(user: dict = Depends(get_current_user)):
+    ncrs = await db.ncrs.find({}, {"_id": 0}).to_list(2000)
+    by_severity = {}
+    by_cause = {}
+    for n in ncrs:
+        sev = n.get("severity", "minor")
+        cause = (n.get("root_cause") or "Unknown")[:60]
+        by_severity[sev] = by_severity.get(sev, 0) + 1
+        by_cause[cause] = by_cause.get(cause, 0) + 1
+    return {
+        "by_severity": [{"severity": k, "count": v} for k, v in sorted(by_severity.items(), key=lambda x: -x[1])],
+        "by_root_cause": [{"cause": k, "count": v} for k, v in sorted(by_cause.items(), key=lambda x: -x[1])],
+        "total": len(ncrs),
+        "open": sum(1 for n in ncrs if n.get("status") != "closed"),
+    }
+
+
+@api.get("/reports/project-cost")
+async def report_project_cost(user: dict = Depends(get_current_user)):
+    jobs = await db.jobs.find({}, {"_id": 0}).to_list(500)
+    rows = []
+    for j in jobs:
+        # Sum vendor PO amounts referenced via purchase_requisitions linked to job
+        prs = await db.purchase_requisitions.find({"job_id": j["id"]}, {"_id": 0}).to_list(100)
+        pr_ids = [p["id"] for p in prs]
+        vendor_pos = await db.vendor_pos.find({"pr_id": {"$in": pr_ids}}, {"_id": 0}).to_list(100) if pr_ids else []
+        material_cost = sum(float(p.get("amount", 0)) for p in vendor_pos)
+        # Estimate labor from operation logs (15 INR/min default)
+        op_logs = await db.operation_logs.find({"job_id": j["id"]}, {"_id": 0}).to_list(1000)
+        labour_minutes = 0
+        for l in op_logs:
+            if l.get("start_ts") and l.get("end_ts"):
+                try:
+                    labour_minutes += (datetime.fromisoformat(l["end_ts"].replace("Z", "+00:00"))
+                                       - datetime.fromisoformat(l["start_ts"].replace("Z", "+00:00"))).total_seconds() / 60
+                except Exception:
+                    pass
+        labour_cost = round(labour_minutes * 15, 2)
+        total_cost = material_cost + labour_cost
+        rows.append({
+            "job_id": j["id"], "job_no": j.get("job_no"), "customer": j.get("customer"),
+            "status": j.get("status"), "material_cost": material_cost,
+            "labour_cost": labour_cost, "total_cost": round(total_cost, 2),
+            "progress_pct": j.get("progress_pct", 0),
+        })
+    return rows
+
+
+@api.get("/reports/tool-life")
+async def report_tool_life(user: dict = Depends(get_current_user)):
+    cals = await db.calibrations.find({}, {"_id": 0}).to_list(500)
+    today = datetime.now().date().isoformat()
+    soon = (datetime.now() + timedelta(days=30)).date().isoformat()
+    rows = []
+    for c in cals:
+        due = c.get("next_due_date")
+        status_calc = "ok"
+        if due:
+            if due < today:
+                status_calc = "overdue"
+            elif due <= soon:
+                status_calc = "due_soon"
+        rows.append({
+            "id": c.get("id"), "instrument": c.get("instrument"),
+            "instrument_no": c.get("instrument_no"),
+            "last_cal_date": c.get("last_cal_date"), "next_due_date": due,
+            "certificate_ref": c.get("certificate_ref"),
+            "status_calc": status_calc,
+        })
+    return sorted(rows, key=lambda r: (r["next_due_date"] or "9999-99-99"))
+
+
+# -------- Printable HTML / PDF generation --------
+def _wrap_print_html(title: str, body_html: str) -> str:
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title>
+<style>
+  @page {{ size: A4; margin: 18mm; }}
+  body {{ font-family: 'Helvetica', 'Arial', sans-serif; color: #111827; font-size: 12px; }}
+  h1 {{ font-size: 18px; margin: 0 0 4px; }}
+  .meta {{ color: #6B7280; font-size: 11px; margin-bottom: 16px; border-bottom: 1px solid #E5E7EB; padding-bottom: 8px; }}
+  .header {{ display: flex; justify-content: space-between; align-items: flex-start; }}
+  .logo {{ font-weight: 700; font-size: 16px; }}
+  .pill {{ display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px;
+          border: 1px solid #E5E7EB; background: #F9FAFB; text-transform: uppercase; letter-spacing: 0.05em; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 8px 0 16px; }}
+  th {{ background: #F9FAFB; border-bottom: 1px solid #D1D5DB; padding: 6px 8px; text-align: left;
+        font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: #6B7280; }}
+  td {{ border-bottom: 1px solid #F3F4F6; padding: 6px 8px; }}
+  .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }}
+  .grid div div:first-child {{ font-size: 10px; color: #6B7280; text-transform: uppercase; letter-spacing: 0.05em; }}
+  .total-row {{ font-weight: 700; background: #F9FAFB; }}
+  .ok {{ color: #047857; font-weight: 600; }}
+  .nok {{ color: #B91C1C; font-weight: 600; }}
+  .footer {{ margin-top: 24px; font-size: 10px; color: #9CA3AF; border-top: 1px solid #E5E7EB; padding-top: 8px; }}
+  .signoff {{ margin-top: 36px; display: flex; justify-content: space-between; }}
+  .signoff div {{ width: 30%; text-align: center; border-top: 1px solid #111827; padding-top: 4px; font-size: 10px; color: #6B7280; }}
+  @media screen {{ body {{ background: #F3F4F6; }} .doc {{ max-width: 800px; margin: 24px auto; padding: 32px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }} }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style></head><body>
+<div class="doc">
+  <div class="no-print" style="text-align:right; margin-bottom: 16px;">
+    <button onclick="window.print()" style="padding:6px 12px; cursor:pointer;">Print / Save as PDF</button>
+  </div>
+  {body_html}
+</div></body></html>"""
+
+
+@api.get("/print/quotation/{qid}")
+async def print_quotation(qid: str, user: dict = Depends(get_current_user)):
+    q = await coll_get("quotations", qid)
+    items_html = "".join(
+        f"<tr><td>{i.get('description', '')}</td><td>{i.get('qty', 0)}</td>"
+        f"<td>₹{float(i.get('unit_price', 0)):,.2f}</td>"
+        f"<td>₹{float(i.get('qty', 0)) * float(i.get('unit_price', 0)):,.2f}</td></tr>"
+        for i in (q.get("items") or [])
+    )
+    body = f"""
+    <div class="header">
+      <div><div class="logo">S &amp; U MEK Engineers Pvt. Ltd.</div><div class="meta">Precision Aerospace &amp; Defence Manufacturing</div></div>
+      <div style="text-align:right"><div style="font-size:11px;color:#6B7280">QUOTATION</div><div style="font-weight:700">{q['quote_no']}</div><div class="meta">{q.get('created_at', '')[:10]}</div></div>
+    </div>
+    <h1>Quotation</h1>
+    <div class="meta">Status: <span class="pill">{q.get('status', '')}</span></div>
+    <div class="grid"><div><div>Customer</div><div>{q.get('customer', '')}</div></div>
+      <div><div>Delivery (days)</div><div>{q.get('delivery_days', '—')}</div></div></div>
+    <table><thead><tr><th>Description</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead>
+      <tbody>{items_html or '<tr><td colspan=4>—</td></tr>'}</tbody>
+      <tr class="total-row"><td colspan="3">Subtotal</td><td>₹{q.get('subtotal', 0):,.2f}</td></tr>
+      <tr><td colspan="3">Overheads</td><td>₹{q.get('overheads', 0):,.2f}</td></tr>
+      <tr><td colspan="3">Margin {q.get('margin', 0)}%</td><td>—</td></tr>
+      <tr><td colspan="3">GST {q.get('tax_pct', 0)}%</td><td>—</td></tr>
+      <tr class="total-row"><td colspan="3">Total</td><td>₹{q.get('total', 0):,.2f}</td></tr>
+    </table>
+    <div><b>Terms:</b> {q.get('terms', '—')}</div>
+    <div style="margin-top:8px"><b>Exclusions:</b> {', '.join(q.get('exclusions') or []) or '—'}</div>
+    <div class="signoff"><div>Prepared By</div><div>Director Approval</div><div>Customer Acceptance</div></div>
+    <div class="footer">This is a system-generated document from S &amp; U MEK ERP.</div>
+    """
+    return Response(content=_wrap_print_html(f"Quotation {q['quote_no']}", body), media_type="text/html")
+
+
+@api.get("/print/job-card/{rc_id}")
+async def print_job_card(rc_id: str, user: dict = Depends(get_current_user)):
+    rc = await coll_get("route_cards", rc_id)
+    ops_html = "".join(
+        f"<tr><td>{op.get('op_no')}</td><td>{op.get('operation', '')}</td><td>{op.get('machine', '')}</td>"
+        f"<td>{op.get('std_time_min', '—')} min</td><td><span class='pill'>{op.get('status', '')}</span></td>"
+        f"<td style='border:1px solid #E5E7EB; min-width:80px'>&nbsp;</td><td style='border:1px solid #E5E7EB; min-width:80px'>&nbsp;</td></tr>"
+        for op in (rc.get("operations") or [])
+    )
+    body = f"""
+    <div class="header"><div><div class="logo">S &amp; U MEK Engineers Pvt. Ltd.</div><div class="meta">Shopfloor Job Card</div></div>
+      <div style="text-align:right"><div style="font-size:11px;color:#6B7280">JOB CARD</div><div style="font-weight:700">{rc['card_no']}</div></div></div>
+    <h1>Job Card · {rc.get('part_no', '')}</h1>
+    <div class="grid">
+      <div><div>Part No</div><div>{rc.get('part_no', '')}</div></div>
+      <div><div>Qty Order</div><div>{rc.get('qty_order', 0)}</div></div>
+      <div><div>Revision</div><div>{rc.get('revision', 'R0')}</div></div>
+      <div><div>Status</div><div><span class="pill">{rc.get('status', '')}</span></div></div>
+    </div>
+    <table><thead><tr><th>Op No</th><th>Operation</th><th>Machine</th><th>Std Time</th><th>Status</th><th>Operator</th><th>Qty OK</th></tr></thead>
+      <tbody>{ops_html or '<tr><td colspan=7>No operations</td></tr>'}</tbody></table>
+    <div class="signoff"><div>Production In-charge</div><div>QC Inspector</div><div>Director</div></div>
+    <div class="footer">Operations to be logged in the ERP after physical sign-off.</div>
+    """
+    return Response(content=_wrap_print_html(f"Job Card {rc['card_no']}", body), media_type="text/html")
+
+
+@api.get("/print/fair/{fid}")
+async def print_fair(fid: str, user: dict = Depends(get_current_user)):
+    f = await coll_get("fair", fid)
+    chars_html = "".join(
+        f"<tr><td>{c.get('no', '')}</td><td>{c.get('name', '')}</td><td>{c.get('nominal', '')}</td>"
+        f"<td>+{c.get('tol_plus', 0)} / -{c.get('tol_minus', 0)}</td>"
+        f"<td>{c.get('measured', '')}</td><td class='{'ok' if c.get('result') == 'OK' else 'nok'}'>{c.get('result', '')}</td></tr>"
+        for c in (f.get("characteristics") or [])
+    )
+    body = f"""
+    <div class="header"><div><div class="logo">S &amp; U MEK Engineers Pvt. Ltd.</div><div class="meta">First Article Inspection Report (AS9102-style)</div></div>
+      <div style="text-align:right"><div style="font-size:11px;color:#6B7280">FAIR</div><div style="font-weight:700">{f['fair_no']}</div></div></div>
+    <h1>First Article Inspection Report</h1>
+    <div class="grid">
+      <div><div>Part No</div><div>{f.get('part_no', '')}</div></div>
+      <div><div>Drawing</div><div>{f.get('drawing_ref', '—')}</div></div>
+      <div><div>Overall</div><div class="{'ok' if f.get('overall_result') == 'OK' else 'nok' if f.get('overall_result') == 'NOK' else ''}">{f.get('overall_result', 'PENDING')}</div></div>
+      <div><div>Status</div><div><span class="pill">{f.get('status', '')}</span></div></div>
+    </div>
+    <table><thead><tr><th>#</th><th>Characteristic</th><th>Nominal</th><th>Tolerance</th><th>Measured</th><th>Result</th></tr></thead>
+      <tbody>{chars_html or '<tr><td colspan=6>No characteristics</td></tr>'}</tbody></table>
+    <div><b>Notes:</b> {f.get('notes') or '—'}</div>
+    <div class="signoff"><div>Inspector</div><div>QC Owner</div><div>Director</div></div>
+    <div class="footer">FAIR per AS9102 — retain with traveller package.</div>
+    """
+    return Response(content=_wrap_print_html(f"FAIR {f['fair_no']}", body), media_type="text/html")
+
+
+@api.get("/print/payslip/{pid}")
+async def print_payslip(pid: str, user: dict = Depends(get_current_user)):
+    p = await coll_get("payroll", pid)
+    emp = await db.employees.find_one({"id": p.get("employee_id")}, {"_id": 0}) if p.get("employee_id") else None
+    body = f"""
+    <div class="header"><div><div class="logo">S &amp; U MEK Engineers Pvt. Ltd.</div><div class="meta">Payslip</div></div>
+      <div style="text-align:right"><div style="font-size:11px;color:#6B7280">PAYSLIP</div><div style="font-weight:700">{p.get('month', '')}</div></div></div>
+    <h1>Payslip · {p.get('month', '')}</h1>
+    <div class="grid">
+      <div><div>Employee</div><div>{(emp or {}).get('name', '—')}</div></div>
+      <div><div>Emp No</div><div>{(emp or {}).get('emp_no', '—')}</div></div>
+      <div><div>Department</div><div>{(emp or {}).get('department', '—')}</div></div>
+      <div><div>Days Worked</div><div>{p.get('days_worked', 0)}</div></div>
+    </div>
+    <table>
+      <tbody>
+        <tr><td>Basic</td><td style="text-align:right">₹{p.get('basic', 0):,.2f}</td></tr>
+        <tr><td>Overtime</td><td style="text-align:right">₹{p.get('ot_amount', 0):,.2f}</td></tr>
+        <tr><td>Deductions</td><td style="text-align:right">-₹{p.get('deductions', 0):,.2f}</td></tr>
+        <tr class="total-row"><td>Net Pay</td><td style="text-align:right">₹{p.get('net', 0):,.2f}</td></tr>
+      </tbody>
+    </table>
+    <div class="signoff"><div>HR</div><div>Director</div><div>Employee</div></div>
+    <div class="footer">Computer-generated payslip; signature optional.</div>
+    """
+    return Response(content=_wrap_print_html(f"Payslip {p.get('month', '')}", body), media_type="text/html")
+
+
+# -------- Customer self-service portal --------
+async def _require_customer(user: dict) -> str:
+    if user.get("role") != "customer" or not user.get("customer_name"):
+        raise HTTPException(status_code=403, detail="Customer account required")
+    return user["customer_name"]
+
+
+@api.post("/customers/create-login")
+async def create_customer_login(body: dict, admin: dict = Depends(require_roles("admin", "director", "accounts_owner"))):
+    email = (body.get("email") or "").lower()
+    name = body.get("name") or ""
+    customer_name = body.get("customer_name") or name
+    if not email or not customer_name:
+        raise HTTPException(status_code=400, detail="email and customer_name required")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(status_code=400, detail="A user with this email already exists")
+    password = body.get("password") or "Customer@12345"
+    user = {
+        "id": new_id(), "email": email, "password_hash": hash_password(password),
+        "name": name, "role": "customer", "department": "External",
+        "customer_name": customer_name, "active": True, "created_at": now_iso(),
+    }
+    await db.users.insert_one(user)
+    await audit_log(admin["id"], "customer.create_login", "user", user["id"], {"customer": customer_name})
+    return {"user": _strip_user(user), "initial_password": password}
+
+
+@api.get("/customer-portal/me")
+async def customer_me(user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    return {"user": user, "customer_name": customer_name}
+
+
+@api.post("/customer-portal/rfqs")
+async def customer_submit_rfq(body: dict, user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    doc = {
+        "id": new_id(), "rfq_no": f"RFQ-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+        "customer": customer_name, "customer_contact": user.get("name", ""),
+        "requirement_summary": body.get("requirement_summary", ""),
+        "drawing_refs": body.get("drawing_refs", []),
+        "missing_info": [], "owner_role": "ppc_owner",
+        "status": "pending_feasibility", "priority": body.get("priority", "normal"),
+        "due_date": body.get("due_date"),
+        "submitted_by_customer": True,
+    }
+    await coll_create("rfqs", doc, user, "rfq")
+    await notify(["ppc_owner", "director"], f"New customer RFQ — {customer_name}",
+                 f"{doc['rfq_no']}: {doc['requirement_summary'][:120]}", link=f"/rfqs", entity_type="rfq", entity_id=doc["id"])
+    return doc
+
+
+@api.get("/customer-portal/rfqs")
+async def customer_my_rfqs(user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    return await coll_list("rfqs", {"customer": customer_name})
+
+
+@api.get("/customer-portal/jobs")
+async def customer_my_jobs(user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    return await coll_list("jobs", {"customer": customer_name})
+
+
+@api.get("/customer-portal/dispatches")
+async def customer_my_dispatches(user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    return await coll_list("dispatches", {"customer": customer_name})
+
+
+@api.get("/customer-portal/invoices")
+async def customer_my_invoices(user: dict = Depends(get_current_user)):
+    customer_name = await _require_customer(user)
+    return await coll_list("invoices", {"customer": customer_name})
+
+
+# -------- 2FA (TOTP) --------
+@api.post("/auth/2fa/setup")
+async def two_fa_setup(user: dict = Depends(get_current_user)):
+    if user.get("role") not in TWO_FA_ROLES:
+        raise HTTPException(status_code=403, detail="2FA only required for Director/Admin roles")
+    secret = pyotp.random_base32()
+    await db.users.update_one({"id": user["id"]}, {"$set": {"totp_secret": secret, "totp_enabled": False}})
+    otpauth_url = pyotp.totp.TOTP(secret).provisioning_uri(name=user["email"], issuer_name="S & U MEK ERP")
+    return {"secret": secret, "otpauth_url": otpauth_url}
+
+
+@api.post("/auth/2fa/verify")
+async def two_fa_verify(body: dict, user: dict = Depends(get_current_user)):
+    full = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    secret = full.get("totp_secret")
+    if not secret:
+        raise HTTPException(status_code=400, detail="No 2FA setup in progress; call /setup first")
+    if not pyotp.TOTP(secret).verify(body.get("otp", ""), valid_window=1):
+        raise HTTPException(status_code=400, detail="Invalid OTP code")
+    await db.users.update_one({"id": user["id"]}, {"$set": {"totp_enabled": True}})
+    await audit_log(user["id"], "auth.2fa_enabled", "user", user["id"])
+    return {"ok": True, "totp_enabled": True}
+
+
+@api.post("/auth/2fa/disable")
+async def two_fa_disable(user: dict = Depends(get_current_user)):
+    await db.users.update_one({"id": user["id"]},
+                              {"$set": {"totp_enabled": False, "totp_secret": None}})
+    await audit_log(user["id"], "auth.2fa_disabled", "user", user["id"])
+    return {"ok": True}
+
+
+# Patch existing approve endpoints to fire notifications (lightweight wrapper, optional usage)
+@api.post("/notifications/test")
+async def notification_test(body: dict, admin: dict = Depends(require_roles("admin", "director"))):
+    await notify(body.get("roles", ["admin"]), body.get("title", "Test"),
+                 body.get("body", "Test body"), link=body.get("link"))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Startup: indexes + admin seed + demo seed
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
@@ -1997,6 +2471,15 @@ async def on_startup():
                 "created_by": admin_doc["id"], "created_at": now_iso(), "updated_at": now_iso(),
             })
 
+    if not await db.users.find_one({"role": "customer"}):
+        await db.users.insert_one({
+            "id": new_id(), "email": "buyer@hal.in",
+            "password_hash": hash_password("Customer@12345"),
+            "name": "HAL Buyer", "role": "customer",
+            "customer_name": "Hindustan Aeronautics Ltd.",
+            "department": "External", "active": True, "created_at": now_iso(),
+        })
+
     # Write test credentials
     creds_path = Path("/app/memory")
     creds_path.mkdir(parents=True, exist_ok=True)
@@ -2014,7 +2497,8 @@ async def on_startup():
         "- HR: hr@sumek.com / Sumek@12345\n"
         "- Operator: operator@sumek.com / Sumek@12345\n"
         "- Inspector: inspector@sumek.com / Sumek@12345\n"
-        "- Vendor: vendor@aluindia.in / Vendor@12345  (role: vendor, vendor portal)\n\n"
+        "- Vendor: vendor@aluindia.in / Vendor@12345  (role: vendor, vendor portal)\n"
+        "- Customer: buyer@hal.in / Customer@12345  (role: customer, customer portal)\n\n"
         "Auth endpoints: /api/auth/login, /api/auth/logout, /api/auth/me, /api/auth/refresh\n"
     )
 

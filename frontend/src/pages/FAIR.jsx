@@ -95,6 +95,7 @@ export default function FAIR() {
             <div className="flex gap-2 pt-2 border-t border-gray-200">
               <button className="btn-primary" onClick={() => approve(active.id, "approved")} data-testid="fair-approve-btn">QC Sign-off</button>
               <button className="btn-secondary" onClick={() => approve(active.id, "rejected")} data-testid="fair-reject-btn">Reject</button>
+              <a className="btn-secondary" href={`${process.env.REACT_APP_BACKEND_URL}/api/print/fair/${active.id}`} target="_blank" rel="noreferrer" data-testid="fair-print-btn">Print / PDF</a>
             </div>
           </div>
         )}

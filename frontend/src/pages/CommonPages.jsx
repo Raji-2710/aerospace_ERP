@@ -83,6 +83,9 @@ function genericListPage({ entity, title, subtitle, columns, formFields, endpoin
                 <div className="flex gap-2 pt-2 border-t border-gray-200">
                   <button className="btn-primary" onClick={() => approve("approved")} data-testid={`${testidPrefix}-approve-btn`}>Approve</button>
                   <button className="btn-secondary" onClick={() => approve("rejected")} data-testid={`${testidPrefix}-reject-btn`}>Reject</button>
+                  {entity === "quotation" && (
+                    <a className="btn-secondary" href={`${process.env.REACT_APP_BACKEND_URL}/api/print/quotation/${detail.id}`} target="_blank" rel="noreferrer" data-testid={`${testidPrefix}-print-btn`}>Print / PDF</a>
+                  )}
                 </div>
               </div>
             )}

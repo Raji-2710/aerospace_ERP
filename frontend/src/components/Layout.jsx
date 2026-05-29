@@ -5,8 +5,9 @@ import {
   LayoutDashboard, FileText, Receipt, ScrollText, Briefcase,
   ShoppingCart, Boxes, Factory, ShieldCheck, Truck,
   Users, Wallet, FolderOpen, Settings, History, LogOut,
-  Wrench, Search, Bell, ClipboardCheck, GitBranch, Route, Award,
+  Wrench, Search, Bell, ClipboardCheck, GitBranch, Route, Award, BarChart3, User as UserIcon,
 } from "lucide-react";
+import NotificationBell from "./NotificationBell";
 
 const navGroups = [
   {
@@ -42,6 +43,8 @@ const navGroups = [
       { to: "/feedback", label: "Customer Feedback", icon: ClipboardCheck, testid: "sidebar-nav-feedback" },
       { to: "/admin", label: "Users · Approval Rules", icon: Settings, testid: "sidebar-nav-admin" },
       { to: "/audit", label: "Audit Logs", icon: History, testid: "sidebar-nav-audit" },
+      { to: "/reports", label: "Reports & Analytics", icon: BarChart3, testid: "sidebar-nav-reports" },
+      { to: "/profile", label: "Profile & 2FA", icon: UserIcon, testid: "sidebar-nav-profile" },
     ],
   },
 ];
@@ -110,9 +113,7 @@ export default function Layout({ children }) {
             />
           </div>
           <div className="flex items-center gap-3">
-            <button className="btn-secondary !py-1.5" data-testid="topbar-notifications-btn">
-              <Bell className="w-4 h-4" />
-            </button>
+            <NotificationBell />
             <div className="text-[12px] text-gray-500 mono">{new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}</div>
           </div>
         </header>
