@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, formatApiError } from "../lib/api";
 import { PageHeader, StatusBadge, Modal, Field, EmptyState } from "../components/UI";
+import QrScanner from "../components/QrScanner";
 import { Plus, Lock, Unlock, GitBranch, AlertCircle } from "lucide-react";
 
 export default function Lots() {
@@ -42,7 +43,7 @@ export default function Lots() {
   return (
     <div data-testid="lots-page">
       <PageHeader title="Lots & Traceability" subtitle="Forward & backward genealogy, QC hold/release, MTC linkage."
-        actions={<button className="btn-primary flex items-center gap-1.5" onClick={() => setOpen(true)} data-testid="lot-create-btn"><Plus className="w-4 h-4" />New Lot</button>} />
+        actions={<div className="flex gap-2"><QrScanner onResult={(r) => r.entity === "lot" && openGenealogy(r.data)} /><button className="btn-primary flex items-center gap-1.5" onClick={() => setOpen(true)} data-testid="lot-create-btn"><Plus className="w-4 h-4" />New Lot</button></div>} />
 
       {items.length === 0 ? <EmptyState title="No lots yet" /> : (
         <div className="card-surface overflow-hidden">

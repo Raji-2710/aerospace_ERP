@@ -18,8 +18,10 @@ export default function VendorLayout({ children }) {
     <div className="flex h-screen overflow-hidden">
       <aside className="w-[240px] flex-shrink-0 bg-[#0F172A] text-white flex flex-col">
         <div className="px-4 py-4 border-b border-white/10">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 bg-white text-[#0F172A] rounded-md flex items-center justify-center text-xs font-bold mono">VP</div>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 bg-white rounded-md flex items-center justify-center p-1">
+              <img src="/logo.png" alt="S & U MEK" className="w-full h-full object-contain" />
+            </div>
             <div>
               <div className="text-[13px] font-semibold leading-tight">Vendor Portal</div>
               <div className="text-[10px] text-blue-300 uppercase tracking-wider">S & U MEK</div>

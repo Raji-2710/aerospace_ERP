@@ -35,6 +35,17 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 IP_ALLOWLIST = [ip.strip() for ip in os.environ.get("IP_ALLOWLIST", "").split(",") if ip.strip()]
 TWO_FA_ROLES = {"director", "admin"}
 
+# Email / SMS providers (auto-fallback to log sink when keys are absent)
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
+RESEND_FROM = os.environ.get("RESEND_FROM", "ERP <onboarding@resend.dev>")
+TWILIO_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
+TWILIO_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
+TWILIO_FROM = os.environ.get("TWILIO_FROM", "")
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", str(ROOT_DIR.parent / "backups")))
+BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+BACKUP_RETENTION_DAYS = int(os.environ.get("BACKUP_RETENTION_DAYS", "30"))
+BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "2"))  # 02:00 local time
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("sumek_erp")
 
@@ -1764,11 +1775,45 @@ async def delete_approval_rule(rid: str, admin: dict = Depends(require_roles("ad
 # ---------------------------------------------------------------------------
 
 # -------- Notifications (in-app; logged to backend logs for now) --------
+async def send_email_via_resend(to: str, subject: str, html: str) -> bool:
+    if not RESEND_API_KEY:
+        logger.info("EMAIL_SINK | to=%s | %s", to, subject)
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10) as cx:
+            r = await cx.post("https://api.resend.com/emails",
+                              headers={"Authorization": f"Bearer {RESEND_API_KEY}",
+                                       "Content-Type": "application/json"},
+                              json={"from": RESEND_FROM, "to": [to], "subject": subject, "html": html})
+            r.raise_for_status()
+            return True
+    except Exception as e:
+        logger.warning("Resend send failed: %s", e)
+        return False
+
+
+async def send_sms_via_twilio(to: str, body: str) -> bool:
+    if not (TWILIO_SID and TWILIO_TOKEN and TWILIO_FROM):
+        logger.info("SMS_SINK | to=%s | %s", to, body)
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10, auth=(TWILIO_SID, TWILIO_TOKEN)) as cx:
+            r = await cx.post(f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_SID}/Messages.json",
+                              data={"From": TWILIO_FROM, "To": to, "Body": body})
+            r.raise_for_status()
+            return True
+    except Exception as e:
+        logger.warning("Twilio send failed: %s", e)
+        return False
+
+
 async def notify(roles: List[str], title: str, body: str, link: Optional[str] = None,
-                 entity_type: Optional[str] = None, entity_id: Optional[str] = None):
+                 entity_type: Optional[str] = None, entity_id: Optional[str] = None,
+                 send_email_too: bool = True):
     if not roles:
         return
-    users = await db.users.find({"role": {"$in": roles}, "active": True}, {"_id": 0, "id": 1}).to_list(500)
+    users = await db.users.find({"role": {"$in": roles}, "active": True},
+                                {"_id": 0, "id": 1, "email": 1, "name": 1}).to_list(500)
     docs = []
     ts = now_iso()
     for u in users:
@@ -1779,7 +1824,12 @@ async def notify(roles: List[str], title: str, body: str, link: Optional[str] = 
         })
     if docs:
         await db.notifications.insert_many(docs)
-    logger.info("EMAIL_SINK | to roles=%s | %s — %s", roles, title, body)
+    if send_email_too:
+        html = f"<h3 style='font-family:Helvetica;color:#111827'>{title}</h3><p style='font-family:Helvetica;color:#374151'>{body}</p>"
+        if link:
+            html += f"<p><a href='{FRONTEND_URL}{link}'>Open in ERP</a></p>"
+        await asyncio.gather(*[send_email_via_resend(u["email"], title, html) for u in users], return_exceptions=True)
+    logger.info("NOTIFY | roles=%s | %s — %s", roles, title, body)
 
 
 @api.get("/notifications")
@@ -2210,6 +2260,169 @@ async def notification_test(body: dict, admin: dict = Depends(require_roles("adm
 
 
 # ---------------------------------------------------------------------------
+# Phase 5 — Tally export, Backup automation, QR helpers, Integrations status
+# ---------------------------------------------------------------------------
+
+# -------- Tally XML export --------
+def _tally_escape(s: str) -> str:
+    return xml_utils.escape(str(s or ""))
+
+
+@api.get("/integrations/tally/customers")
+async def tally_customers_xml(user: dict = Depends(require_roles("admin", "director", "accounts_owner"))):
+    """Export customer ledgers as Tally XML for import into Tally ERP / Prime."""
+    customers = set()
+    async for q in db.quotations.find({}, {"_id": 0, "customer": 1}):
+        if q.get("customer"):
+            customers.add(q["customer"])
+    async for j in db.jobs.find({}, {"_id": 0, "customer": 1}):
+        if j.get("customer"):
+            customers.add(j["customer"])
+    masters = "".join(
+        f'<LEDGER NAME="{_tally_escape(c)}" ACTION="Create">'
+        f'<NAME>{_tally_escape(c)}</NAME>'
+        f'<PARENT>Sundry Debtors</PARENT>'
+        f'<ISBILLWISEON>Yes</ISBILLWISEON>'
+        f'</LEDGER>' for c in sorted(customers)
+    )
+    xml = f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>' \
+          f'<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME></REQUESTDESC>' \
+          f'<REQUESTDATA><TALLYMESSAGE>{masters}</TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
+    return Response(content=xml, media_type="application/xml",
+                    headers={"Content-Disposition": "attachment; filename=tally-customers.xml"})
+
+
+@api.get("/integrations/tally/vendors")
+async def tally_vendors_xml(user: dict = Depends(require_roles("admin", "director", "accounts_owner"))):
+    vendors = await db.vendors.find({}, {"_id": 0}).to_list(500)
+    masters = "".join(
+        f'<LEDGER NAME="{_tally_escape(v["name"])}" ACTION="Create">'
+        f'<NAME>{_tally_escape(v["name"])}</NAME>'
+        f'<PARENT>Sundry Creditors</PARENT>'
+        f'<ISBILLWISEON>Yes</ISBILLWISEON>'
+        f'</LEDGER>' for v in vendors
+    )
+    xml = f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>' \
+          f'<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME></REQUESTDESC>' \
+          f'<REQUESTDATA><TALLYMESSAGE>{masters}</TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
+    return Response(content=xml, media_type="application/xml",
+                    headers={"Content-Disposition": "attachment; filename=tally-vendors.xml"})
+
+
+@api.get("/integrations/tally/sales-vouchers")
+async def tally_sales_vouchers(from_date: Optional[str] = None, to_date: Optional[str] = None,
+                                user: dict = Depends(require_roles("admin", "director", "accounts_owner"))):
+    q = {}
+    if from_date and to_date:
+        q["created_at"] = {"$gte": from_date, "$lte": to_date + "T23:59:59"}
+    invoices = await db.invoices.find(q, {"_id": 0}).to_list(2000)
+    vouchers = []
+    for inv in invoices:
+        date_str = (inv.get("created_at") or "")[:10].replace("-", "")
+        amount = float(inv.get("amount", 0))
+        vouchers.append(
+            f'<TALLYMESSAGE><VOUCHER VCHTYPE="Sales" ACTION="Create">'
+            f'<DATE>{date_str}</DATE>'
+            f'<VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
+            f'<VOUCHERNUMBER>{_tally_escape(inv.get("invoice_no"))}</VOUCHERNUMBER>'
+            f'<PARTYLEDGERNAME>{_tally_escape(inv.get("customer"))}</PARTYLEDGERNAME>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>{_tally_escape(inv.get("customer"))}</LEDGERNAME>'
+            f'<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales Account</LEDGERNAME>'
+            f'<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'</VOUCHER></TALLYMESSAGE>'
+        )
+    xml = f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>' \
+          f'<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME></REQUESTDESC>' \
+          f'<REQUESTDATA>{"".join(vouchers)}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>'
+    return Response(content=xml, media_type="application/xml",
+                    headers={"Content-Disposition": "attachment; filename=tally-sales-vouchers.xml"})
+
+
+# -------- Backup automation (local-only V1; offsite hook ready) --------
+async def run_backup() -> Dict[str, Any]:
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = BACKUP_DIR / ts
+    target.mkdir(parents=True, exist_ok=True)
+    db_dir = target / "mongo"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    info: Dict[str, Any] = {"timestamp": ts, "target": str(target), "ok": False}
+    try:
+        cmd = ["mongodump", "--uri", mongo_url, "--db", os.environ["DB_NAME"],
+               "--out", str(db_dir), "--quiet"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=300)
+        info["mongodump_returncode"] = proc.returncode
+        info["mongodump_stderr"] = proc.stderr.decode()[-500:]
+        # Tar uploads
+        upl_tar = target / "uploads.tar.gz"
+        if UPLOAD_DIR.exists():
+            with tarfile.open(upl_tar, "w:gz") as t:
+                t.add(UPLOAD_DIR, arcname="uploads")
+        info["uploads_size_bytes"] = upl_tar.stat().st_size if upl_tar.exists() else 0
+        info["ok"] = proc.returncode == 0
+        # Retention
+        cutoff = datetime.now() - timedelta(days=BACKUP_RETENTION_DAYS)
+        for d in BACKUP_DIR.iterdir():
+            if d.is_dir():
+                try:
+                    if datetime.strptime(d.name.split("-")[0], "%Y%m%d") < cutoff:
+                        shutil.rmtree(d)
+                except Exception:
+                    pass
+        await db.backup_runs.insert_one({"id": new_id(), **info, "created_at": now_iso()})
+    except Exception as e:
+        info["error"] = str(e)
+        logger.exception("backup failed")
+    return info
+
+
+@api.post("/integrations/backup/run")
+async def backup_run_now(admin: dict = Depends(require_roles("admin", "director"))):
+    info = await run_backup()
+    await audit_log(admin["id"], "backup.run", "backup", info.get("timestamp"), info)
+    return info
+
+
+@api.get("/integrations/backup/history")
+async def backup_history(user: dict = Depends(require_roles("admin", "director"))):
+    return await db.backup_runs.find({}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
+
+
+# -------- QR helpers (data + lookup) --------
+@api.get("/qr/lookup")
+async def qr_lookup(code: str, user: dict = Depends(get_current_user)):
+    """Resolve a scanned QR string to an entity. Code may be a lot_no, grn_no, inspection_no, dispatch_no, or job_no."""
+    code = code.strip()
+    for coll, field, entity in [
+        ("lots", "lot_no", "lot"),
+        ("grns", "grn_no", "grn"),
+        ("inspections", "inspection_no", "inspection"),
+        ("dispatches", "dispatch_no", "dispatch"),
+        ("jobs", "job_no", "job"),
+        ("route_cards", "card_no", "route_card"),
+        ("fair", "fair_no", "fair"),
+    ]:
+        doc = await db[coll].find_one({field: code}, {"_id": 0})
+        if doc:
+            return {"entity": entity, "data": doc}
+    return {"entity": None, "data": None}
+
+
+@api.get("/integrations/status")
+async def integrations_status(user: dict = Depends(get_current_user)):
+    return {
+        "email_provider": "resend" if RESEND_API_KEY else "log_sink",
+        "sms_provider": "twilio" if (TWILIO_SID and TWILIO_TOKEN and TWILIO_FROM) else "log_sink",
+        "backup_dir": str(BACKUP_DIR),
+        "backup_retention_days": BACKUP_RETENTION_DAYS,
+        "ip_allowlist_active": bool(IP_ALLOWLIST),
+        "tally_xml_export": True,
+        "qr_lookup": True,
+        "upload_dir": str(UPLOAD_DIR),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Startup: indexes + admin seed + demo seed
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
@@ -2480,6 +2693,16 @@ async def on_startup():
             "department": "External", "active": True, "created_at": now_iso(),
         })
 
+    # Phase 5 — backup scheduler (daily at BACKUP_HOUR local time)
+    try:
+        scheduler = AsyncIOScheduler()
+        scheduler.add_job(run_backup, "cron", hour=BACKUP_HOUR, minute=0, id="daily_backup", replace_existing=True)
+        scheduler.start()
+        app.state.scheduler = scheduler
+        logger.info("Scheduled daily backup at %02d:00 → %s", BACKUP_HOUR, BACKUP_DIR)
+    except Exception as e:
+        logger.warning("Could not start backup scheduler: %s", e)
+
     # Write test credentials
     creds_path = Path("/app/memory")
     creds_path.mkdir(parents=True, exist_ok=True)
@@ -2505,6 +2728,11 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    try:
+        if hasattr(app.state, "scheduler") and app.state.scheduler.running:
+            app.state.scheduler.shutdown(wait=False)
+    except Exception:
+        pass
     client.close()
 
 

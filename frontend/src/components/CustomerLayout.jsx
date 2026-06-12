@@ -17,8 +17,10 @@ export default function CustomerLayout({ children }) {
     <div className="flex h-screen overflow-hidden">
       <aside className="w-[240px] flex-shrink-0 bg-[#0B3D2E] text-white flex flex-col">
         <div className="px-4 py-4 border-b border-white/10">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 bg-white text-[#0B3D2E] rounded-md flex items-center justify-center text-xs font-bold mono">CP</div>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 bg-white rounded-md flex items-center justify-center p-1">
+              <img src="/logo.png" alt="S & U MEK" className="w-full h-full object-contain" />
+            </div>
             <div><div className="text-[13px] font-semibold leading-tight">Customer Portal</div><div className="text-[10px] text-emerald-200 uppercase tracking-wider">S & U MEK</div></div>
           </div>
         </div>

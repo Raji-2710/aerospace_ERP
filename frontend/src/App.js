@@ -24,6 +24,7 @@ import Reports from "./pages/Reports";
 import CustomerLayout from "./components/CustomerLayout";
 import CustomerPortal, { CustomerDispatches, CustomerInvoices } from "./pages/CustomerPortal";
 import Profile from "./pages/Profile";
+import Integrations from "./pages/Integrations";
 
 function Shell({ children }) {
   return (
@@ -100,6 +101,7 @@ export default function App() {
           <Route path="/customer/dispatches" element={<CustomerShell><CustomerDispatches /></CustomerShell>} />
           <Route path="/customer/invoices" element={<CustomerShell><CustomerInvoices /></CustomerShell>} />
           <Route path="/reports" element={<Shell><Reports /></Shell>} />
+          <Route path="/integrations" element={<Shell><Integrations /></Shell>} />
           <Route path="/profile" element={<Shell><Profile /></Shell>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

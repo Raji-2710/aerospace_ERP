@@ -52,8 +52,8 @@ export default function Login() {
 
       <div className="flex flex-col items-center justify-center p-8 bg-white">
         <div className="w-full max-w-sm">
-          <div className="flex items-center gap-2 mb-8">
-            <div className="w-9 h-9 bg-[#111827] text-white rounded-md flex items-center justify-center text-xs font-bold mono">S∙U</div>
+          <div className="flex items-center gap-2.5 mb-8">
+            <img src="/logo.png" alt="S & U MEK" className="w-11 h-11 object-contain" />
             <div>
               <div className="text-[15px] font-semibold leading-tight">S & U MEK Engineers</div>
               <div className="text-[11px] text-gray-500 uppercase tracking-wider">ERP · Pvt. Ltd.</div>

@@ -5,7 +5,7 @@ import {
   LayoutDashboard, FileText, Receipt, ScrollText, Briefcase,
   ShoppingCart, Boxes, Factory, ShieldCheck, Truck,
   Users, Wallet, FolderOpen, Settings, History, LogOut,
-  Wrench, Search, Bell, ClipboardCheck, GitBranch, Route, Award, BarChart3, User as UserIcon,
+  Wrench, Search, Bell, ClipboardCheck, GitBranch, Route, Award, BarChart3, User as UserIcon, Plug,
 } from "lucide-react";
 import NotificationBell from "./NotificationBell";
 
@@ -44,6 +44,7 @@ const navGroups = [
       { to: "/admin", label: "Users · Approval Rules", icon: Settings, testid: "sidebar-nav-admin" },
       { to: "/audit", label: "Audit Logs", icon: History, testid: "sidebar-nav-audit" },
       { to: "/reports", label: "Reports & Analytics", icon: BarChart3, testid: "sidebar-nav-reports" },
+      { to: "/integrations", label: "Integrations · Backup", icon: Plug, testid: "sidebar-nav-integrations" },
       { to: "/profile", label: "Profile & 2FA", icon: UserIcon, testid: "sidebar-nav-profile" },
     ],
   },
@@ -64,8 +65,8 @@ export default function Layout({ children }) {
       {/* Sidebar */}
       <aside className="w-[240px] flex-shrink-0 bg-[#F3F4F6] border-r border-gray-200 flex flex-col">
         <div className="px-4 py-4 border-b border-gray-200">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 bg-[#111827] text-white rounded-md flex items-center justify-center text-xs font-bold mono">S∙U</div>
+          <div className="flex items-center gap-2.5">
+            <img src="/logo.png" alt="S & U MEK" className="w-9 h-9 object-contain" />
             <div>
               <div className="text-[13px] font-semibold leading-tight">S & U MEK</div>
               <div className="text-[10px] text-gray-500 uppercase tracking-wider">Engineers ERP</div>
